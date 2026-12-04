@@ -2,6 +2,8 @@ pub mod engine;
 pub mod ipc;
 pub mod library;
 mod media;
+#[cfg(target_os = "linux")]
+mod linux_dma;
 mod ring;
 pub mod settings;
 

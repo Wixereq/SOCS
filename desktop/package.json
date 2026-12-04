@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "desktop:dev": "tauri dev --config src-tauri/tauri.vite.conf.json",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri"
   },

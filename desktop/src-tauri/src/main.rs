@@ -92,7 +92,7 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit SOCS", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &save, &quit])?;
             let tray = TrayIconBuilder::new().menu(&menu).tooltip("SOCS")
-                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?)
+                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => {
                         if let Some(window) = app.get_webview_window("main") {
@@ -128,4 +128,18 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("SOCS desktop could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_build_embeds_the_compiled_frontend() {
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        assert!(context.config().build.dev_url.is_none());
+        let index = context.assets().get(&"/index.html".into()).expect("embedded index.html");
+        let html = std::str::from_utf8(index.as_ref()).expect("UTF-8 index.html");
+        let (_, script) = html.split_once("src=\"/assets/").expect("compiled frontend script");
+        let (filename, _) = script.split_once('"').expect("script path");
+        assert!(context.assets().get(&format!("/assets/{filename}").into()).is_some());
+    }
 }

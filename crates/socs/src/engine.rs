@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Or
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub state: &'static str,
+    pub source: Option<Source>,
     pub replay_ms: u64,
     pub replay_bytes: usize,
     pub encoder: Option<String>,
@@ -15,6 +16,8 @@ pub struct Status {
     pub shortcut: String,
     pub audio: &'static str,
     pub message: Option<String>,
+    pub audio_notice: Option<String>,
+    pub app_audio_picker: bool,
     pub audio_target: Option<String>,
     pub saving: bool,
 }
@@ -38,8 +41,9 @@ impl Engine {
         ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
         Ok(Self(Arc::new(Mutex::new(State {
             status: Status {
-                state: "idle", replay_ms: 0, replay_bytes: 0, encoder: None, adapter: None,
+                state: "idle", source: None, replay_ms: 0, replay_bytes: 0, encoder: None, adapter: None,
                 frame_path: None, shortcut: "Registering…".into(), audio: "off", message: None,
+                audio_notice: None, app_audio_picker: cfg!(target_os = "linux"),
                 audio_target: None, saving: false,
             },
             settings: Settings::load()?, ring: None, capture_stop: None,
@@ -76,7 +80,9 @@ impl Engine {
         state.capture_stop = Some(stop.clone());
         state.ring = None;
         state.status.state = "starting";
+        state.status.source = Some(settings.source);
         state.status.message = None;
+        state.status.audio_notice = None;
         state.status.encoder = None;
         state.status.adapter = None;
         state.status.audio_target = None;
@@ -87,6 +93,9 @@ impl Engine {
             let result = engine.capture(&settings, &stop);
             let mut state = engine.0.lock().unwrap();
             state.capture_stop = None;
+            state.status.audio = "off";
+            state.status.audio_target = None;
+            state.status.audio_notice = None;
             if let Err(error) = result {
                 let message = format!("{error:#}");
                 state.status.state = "error";
@@ -149,7 +158,8 @@ impl Engine {
             ensure!(crate::platform::audio_targets()?.iter().any(|choice| &choice.id == id), "Audio source is no longer available");
         }
         let mut state = self.0.lock().unwrap();
-        ensure!(state.capture_stop.is_some() && state.status.state == "recording",
+        ensure!(state.status.app_audio_picker && state.status.state == "recording"
+            && state.status.source == Some(Source::Window) && state.status.audio != "off",
             "Start window recording before selecting application audio");
         state.status.audio_target = target;
         Ok(())
@@ -157,19 +167,21 @@ impl Engine {
 
     fn capture(&self, settings: &Settings, stop: &Arc<AtomicBool>) -> Result<()> {
         let epoch = Instant::now();
+        let prefer_dma = AtomicBool::new(media::can_try_dma(settings));
         let (video_tx, video_rx) = mpsc::sync_channel::<Pixels>(1);
         let (video_end_tx, video_end_rx) = mpsc::sync_channel(1);
         thread::scope(|scope| {
+            let capture_dma = &prefer_dma;
             scope.spawn(move || {
-                let _ = video_end_tx.send(crate::platform::video(settings, stop, epoch, video_tx));
+                let _ = video_end_tx.send(crate::platform::video(settings, stop, capture_dma, epoch, video_tx));
             });
-            let result = self.encode(settings, stop, epoch, video_rx, video_end_rx);
+            let result = self.encode(settings, stop, &prefer_dma, epoch, video_rx, video_end_rx);
             stop.store(true, Ordering::Release);
             result
         })
     }
 
-    fn encode(&self, settings: &Settings, stop: &Arc<AtomicBool>, epoch: Instant,
+    fn encode(&self, settings: &Settings, stop: &Arc<AtomicBool>, prefer_dma: &AtomicBool, epoch: Instant,
               video_rx: mpsc::Receiver<Pixels>, video_end_rx: mpsc::Receiver<Result<()>>) -> Result<()> {
         let mut encoder: Option<VideoEncoder> = None;
         let mut audio = settings.audio.then(AudioEncoder::open).transpose()?;
@@ -189,8 +201,16 @@ impl Engine {
                 }
             };
             if let Some(frame) = incoming {
+                if frame.is_dma() && !prefer_dma.load(Ordering::Acquire) { continue; }
                 if encoder.as_ref().is_none_or(|active| !active.matches_input(&frame)) {
-                    let next = VideoEncoder::select(settings, &frame, &excluded)?;
+                    let next = match VideoEncoder::select(settings, &frame, &excluded) {
+                        Err(error) if frame.is_dma() => {
+                            eprintln!("Cannot start DMA-BUF encoding: {error:#}");
+                            prefer_dma.store(false, Ordering::Release);
+                            continue;
+                        }
+                        result => result?,
+                    };
                     let mut state = self.0.lock().unwrap();
                     let mut ring = Ring::new(settings.replay_mib as usize * 1024 * 1024,
                         settings.replay_seconds, state.memory.clone());
@@ -200,47 +220,78 @@ impl Engine {
                     state.status.state = "recording";
                     state.status.encoder = Some(next.name.clone());
                     state.status.adapter = Some(next.adapter.clone());
-                    state.status.frame_path = Some(if next.adapter == "cpu" { "CPU frames" } else { "CPU frames → GPU upload" });
+                    state.status.frame_path = Some(next.frame_path());
                     if next.name == "libx264" && settings.codec != crate::settings::Codec::H264 {
                         state.status.message = Some("The requested codec is unavailable. Recording in H.264 with libx264.".into());
                     }
                     encoder = Some(next);
                 }
                 let active = encoder.as_mut().unwrap();
-                if let Err(error) = active.process(&frame, |packet| { self.push(packet, 0); Ok(()) }) {
-                    if settings.encoder.is_some() { return Err(error.context("The selected encoder failed")); }
-                    excluded.push(EncoderChoice { name: active.name.clone(), adapter: active.adapter.clone() });
-                    encoder = None;
-                    continue;
+                let result = active.process(&frame, |packet| { self.push(packet, 0); Ok(()) });
+                received_video |= result.is_ok();
+                if let Err(error) = result {
+                    if frame.is_dma() {
+                        eprintln!("DMA-BUF processing failed: {error:#}");
+                        encoder = None;
+                        prefer_dma.store(false, Ordering::Release);
+                    } else {
+                        Self::recover_encoder(settings, &mut encoder, &mut excluded, error)?;
+                    }
                 }
-                received_video = true;
+            } else if let Some(active) = &mut encoder
+                && (!active.uses_dma() || prefer_dma.load(Ordering::Acquire))
+            {
+                let result = active.repeat_if_stale(epoch.elapsed().as_micros() as i64,
+                    |packet| { self.push(packet, 0); Ok(()) });
+                if let Err(error) = result {
+                    if active.uses_dma() {
+                        eprintln!("DMA-BUF encoding failed: {error:#}");
+                        encoder = None;
+                        prefer_dma.store(false, Ordering::Release);
+                    } else {
+                        Self::recover_encoder(settings, &mut encoder, &mut excluded, error)?;
+                    }
+                }
             }
             if !received_video || audio.is_none() { continue; }
             let target = self.0.lock().unwrap().status.audio_target.clone();
-            let desired = if settings.source == Source::Monitor { Some(None) }
-                else if cfg!(target_os = "windows") { Some(None) }
+            let desired = if settings.source == Source::Monitor || cfg!(target_os = "windows") { Some(None) }
                 else { target.map(Some) };
             if desired != previous_target {
                 audio_capture = desired.clone().map(|target| AudioCapture::start(settings.clone(), target, epoch));
                 previous_target = desired;
                 audio_warning = false;
-                self.0.lock().unwrap().status.audio = "connecting";
+                let mut state = self.0.lock().unwrap();
+                state.status.audio = "connecting";
+                state.status.audio_notice = None;
             }
             if let Some(capture) = &audio_capture {
-                for sample in capture.samples.try_iter().take(16) {
-                    let audio = audio.as_mut().unwrap();
-                    audio.process(sample, |packet| self.push(packet, 1))?;
-                    self.0.lock().unwrap().status.audio = "active";
-                }
                 if let Ok(Err(error)) = capture.result.try_recv() {
                     self.audio_unavailable(settings.source, &format!("{error:#}"));
                     audio_warning = true;
+                    audio_capture = None;
+                    continue;
+                }
+                for sample in capture.samples.try_iter().take(16) {
+                    let audio = audio.as_mut().unwrap();
+                    audio.process(sample, |packet| self.push(packet, 1))?;
+                    let mut state = self.0.lock().unwrap();
+                    state.status.audio = "active";
+                    state.status.audio_notice = None;
                 }
             } else if !audio_warning {
                 self.audio_unavailable(settings.source, "Select the captured application's audio stream.");
                 audio_warning = true;
             }
         }
+        Ok(())
+    }
+
+    fn recover_encoder(settings: &Settings, encoder: &mut Option<VideoEncoder>,
+                       excluded: &mut Vec<EncoderChoice>, error: anyhow::Error) -> Result<()> {
+        if settings.encoder.is_some() { return Err(error.context("The selected encoder failed")); }
+        let active = encoder.take().expect("encoder failure requires an active encoder");
+        excluded.push(EncoderChoice { name: active.name, adapter: active.adapter });
         Ok(())
     }
 
@@ -255,7 +306,7 @@ impl Engine {
             if source == Source::Window { "Window" } else { "System" });
         let mut state = self.0.lock().unwrap();
         state.status.audio = "unavailable";
-        state.status.message = Some(message.clone());
+        state.status.audio_notice = Some(message.clone());
         crate::platform::notify(&message);
     }
 }

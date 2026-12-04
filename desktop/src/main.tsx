@@ -20,15 +20,20 @@ type Settings = {
 };
 type Status = {
   state: "idle" | "starting" | "recording" | "stopping" | "error";
+  source: Source | null;
   replay_ms: number; replay_bytes: number; encoder: string | null; adapter: string | null;
   frame_path: string | null; shortcut: string; audio: string; message: string | null;
-  audio_target: string | null; saving: boolean;
+  audio_target: string | null; saving: boolean; app_audio_picker: boolean; audio_notice: string | null;
 };
-type Tab = "Dashboard" | "Capture" | "Audio" | "Quality" | "Appearance" | "Library";
-const tabs: [Tab, string][] = [
-  ["Dashboard", "dashboard"], ["Capture", "desktop_windows"], ["Audio", "graphic_eq"],
-  ["Quality", "tune"], ["Appearance", "palette"], ["Library", "video_library"],
-];
+const tabIcons = {
+  Dashboard: "dashboard",
+  Capture: "desktop_windows",
+  Library: "video_library",
+  Settings: "tune",
+} as const;
+type Tab = keyof typeof tabIcons;
+const settingsSections = ["Quality", "Audio", "Appearance"] as const;
+type SettingsSection = (typeof settingsSections)[number];
 const initialTheme = "#b3a5ff";
 
 const colors = {
@@ -70,6 +75,7 @@ function NumberField({ label, value, min, max, change }: {
 
 function App() {
   const [tab, setTab] = useState<Tab>("Dashboard");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("Quality");
   const [settings, setSettings] = useState<Settings>();
   const [status, setStatus] = useState<Status>();
   const [notice, setNotice] = useState("");
@@ -89,6 +95,9 @@ function App() {
   const error = (value: unknown) => setNotice(String(value));
   const refreshStatus = () => call<Status>("status").then(setStatus).catch(() => setStatus(undefined));
   const reloadClips = () => invoke<Clip[]>("clips").then(setClips).catch(error);
+  const activeSource = status?.state === "recording" ? status.source : settings?.source;
+  const showAppAudioPicker = status?.app_audio_picker && activeSource === "window";
+  const activeSettings = tab === "Settings" ? settingsSection : null;
 
   useEffect(() => {
     void invoke<Settings>("initial_settings").then(setSettings).catch(error);
@@ -105,7 +114,7 @@ function App() {
   }, [settings?.seed_color, settings?.dark]);
   useEffect(() => {
     let current = true;
-    if (tab === "Quality" && settings) {
+    if (activeSettings === "Quality" && settings) {
       setEncoders([]);
       void call<Choice[]>("encoders", settings.codec).then((list) => { if (current) setEncoders(list); }).catch(error);
     }
@@ -114,13 +123,13 @@ function App() {
       void call<Choice[]>("sources", settings.source).then((list) => { if (current) setSources(list); }).catch(error);
     }
     return () => { current = false; };
-  }, [tab, settings?.codec, settings?.source]);
+  }, [tab, activeSettings, settings?.codec, settings?.source]);
   useEffect(() => {
-    if (tab === "Audio" && settings?.source === "window") {
+    if (activeSettings === "Audio" && showAppAudioPicker) {
       void call<Choice[]>("audio_targets").then(setAudioSources).catch(error);
     }
     if (tab === "Library") void reloadClips();
-  }, [tab, refresh, settings?.source]);
+  }, [tab, activeSettings, refresh, showAppAudioPicker]);
 
   async function apply() {
     if (!settings) return;
@@ -146,19 +155,18 @@ function App() {
 
   const recording = status?.state === "recording";
   const transitioning = status?.state === "starting" || status?.state === "stopping";
-  const tabIcons = Object.fromEntries(tabs);
   const replay = (status?.replay_ms ?? 0) / 1000;
   const percentage = Math.min(100, 100 * replay / (settings?.replay_seconds || 30));
   const stateLabel = recording ? "Recording" : transitioning ? (status.state === "starting" ? "Opening capture" : "Stopping") : status?.state === "error" ? "Capture stopped" : "Idle";
 
   return <div className="shell">
     <aside className="rail">
-      <div className="identity"><div className="logo"><Icon name="replay" /></div><div><strong>SOCS</strong><small>Replay recorder</small></div></div>
-      <nav aria-label="Sections">{tabs.map(([item, icon]) =>
-        <button key={item} className={tab === item ? "nav selected" : "nav"} aria-current={tab === item ? "page" : undefined}
-          onClick={() => { setTab(item); setSelected(undefined); }}><Icon name={icon} />{item}</button>
+      <div className="identity"><div className="logo"><Icon name="replay" /></div><strong>SOCS</strong></div>
+      <nav aria-label="Sections">{(Object.keys(tabIcons) as Tab[]).map((item) =>
+        <button key={item} className={`nav${tab === item ? " selected" : ""}${item === "Settings" ? " nav-bottom" : ""}`}
+          aria-current={tab === item ? "page" : undefined}
+          onClick={() => { setTab(item); setSelected(undefined); }}><Icon name={tabIcons[item]} />{item}</button>
       )}</nav>
-      <div className="rail-footer"><Icon name="shield_lock" /> Local recording</div>
     </aside>
     <main>
       <header className="top"><div className="heading"><Icon name={tabIcons[tab]} /><h1>{tab}</h1></div>
@@ -168,6 +176,7 @@ function App() {
       <div className="content">
         {notice && <div className="notice" role="status"><Icon name="info" /><span>{notice}</span>
           <button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice("")}><Icon name="close" /></button></div>}
+        {status?.audio_notice && <div className="notice" role="status"><Icon name="info" /><span>{status.audio_notice}</span></div>}
         {tab === "Dashboard" && <>
           <section className="recorder">
             <div className="recorder-top"><div className="record-icon"><Icon name={recording ? "fiber_manual_record" : "videocam"} /></div>
@@ -189,12 +198,17 @@ function App() {
           </section>
           {status?.message && <div className="notice" role="status"><Icon name="info" /><span>{status.message}</span></div>}
           <div className="metrics">
-            <article><Icon name="desktop_windows" /><h3>Capture</h3><span>{settings?.source === "window" ? "Application window" : "Full monitor"}</span></article>
+            <article><Icon name="desktop_windows" /><h3>Capture</h3><span>{activeSource === "window" ? "Application window" : "Full monitor"}</span></article>
             <article><Icon name="memory" /><h3>Encoder</h3><span>{status?.encoder ?? "Available when recording"}</span>{status?.frame_path && <small>{status.frame_path}</small>}</article>
             <article><Icon name="keyboard" /><h3>Replay shortcut</h3><span>{status?.shortcut ?? "Engine idle"}</span></article>
           </div>
         </>}
-        {settings && tab !== "Dashboard" && tab !== "Library" &&
+        {tab === "Settings" && <div className="segments settings-sections" role="group" aria-label="Settings sections">
+          {settingsSections.map((section) => <button key={section} type="button" aria-pressed={section === settingsSection}
+            className={section === settingsSection ? "tonal active" : "outlined"}
+            onClick={() => setSettingsSection(section)}>{section}</button>)}
+        </div>}
+        {settings && (tab === "Capture" || tab === "Settings") &&
           <form onSubmit={(event) => { event.preventDefault(); void apply().catch(error); }}>
             {tab === "Capture" && <section className="panel">
               <h2>Capture source</h2>
@@ -210,19 +224,22 @@ function App() {
                 <button className="outlined" type="button" onClick={() => void open({ directory: true, defaultPath: settings.clips })
                   .then((directory) => { if (directory) update("clips", directory); }).catch(error)}><Icon name="folder_open" /> Browse</button></div></Row>
             </section>}
-            {tab === "Audio" && <section className="panel">
+            {activeSettings === "Audio" && <section className="panel">
               <h2>Audio capture</h2>
               <label className="toggle"><input type="checkbox" checked={settings.audio} onChange={(event) => update("audio", event.currentTarget.checked)} />
                 {settings.source === "window" ? "Capture application audio" : "Capture system audio"}</label>
               <p>Current audio status: {status?.audio ?? "off"}</p>
-              {settings.source === "window" && <><div className="folder"><Row label="Application audio stream">
-                <select disabled={!recording} value={status?.audio_target ?? ""} onChange={(event) =>
+              {showAppAudioPicker && <><div className="folder"><Row label="Application audio stream">
+                <select disabled={!recording || status?.audio === "off"} value={status?.audio_target ?? ""} onChange={(event) =>
                   void call("set_audio_target", event.currentTarget.value || null).then(refreshStatus).catch(error)}>
-                  <option value="">No stream selected</option>{audioSources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}
+                  <option value="">No stream selected</option>
+                  {status?.audio_target && !audioSources.some((source) => source.id === status.audio_target) &&
+                    <option value={status.audio_target}>Previously selected stream</option>}
+                  {audioSources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}
                 </select></Row><button type="button" className="outlined" onClick={() => setRefresh((value) => value + 1)}><Icon name="refresh" /> Refresh</button></div>
                 <p>On Linux, start the window capture, play sound in that app, then select its stream here.</p></>}
             </section>}
-            {tab === "Quality" && <section className="panel">
+            {activeSettings === "Quality" && <section className="panel">
               <h2>Recording quality</h2>
               <div className="fields">
                 <Row label="Video codec"><select value={settings.codec} onChange={(event) => { update("codec", event.currentTarget.value as Codec); update("encoder", null); }}>
@@ -247,7 +264,7 @@ function App() {
                 <NumberField label="Memory budget (MiB)" value={settings.replay_mib} min={8} max={2048} change={(value) => update("replay_mib", value)} />
               </div>
             </section>}
-            {tab === "Appearance" && <section className="panel">
+            {activeSettings === "Appearance" && <section className="panel">
               <h2>Theme</h2>
               <div className="segments">
                 <button type="button" className={settings.dark ? "outlined" : "tonal active"} onClick={() => update("dark", false)}><Icon name="light_mode" /> Light</button>
@@ -255,7 +272,7 @@ function App() {
               </div>
               <Row label="Seed color"><input type="color" value={settings.seed_color} onChange={(event) => update("seed_color", event.currentTarget.value)} /></Row>
             </section>}
-            <div className="form-footer">{recording && tab !== "Appearance" && <span>Capture settings apply on the next start.</span>}
+            <div className="form-footer">{recording && activeSettings !== "Appearance" && <span>Capture settings apply on the next start.</span>}
               <button className="primary" disabled={!dirty} type="submit"><Icon name="check" /> Apply settings</button></div>
           </form>}
         {tab === "Library" && (selected ? <ClipView clip={selected} close={() => setSelected(undefined)} /> :

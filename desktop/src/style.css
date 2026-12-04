@@ -22,19 +22,17 @@ button .material-symbols-rounded { font-size: 20px; }
 }
 .identity { display: flex; gap: 12px; align-items: center; padding: 0 7px; margin-bottom: 35px; }
 .identity strong { display: block; font-size: 22px; letter-spacing: .035em; font-weight: 740; }
-.identity small { display: block; font-size: 12px; color: var(--on-surface-variant); margin-top: 2px; }
 .logo, .record-icon { display: grid; place-items: center; background: var(--primary-container); color: var(--on-primary-container); }
 .logo { width: 40px; height: 40px; border-radius: 14px; flex: 0 0 auto; }
 .logo .material-symbols-rounded { font-size: 25px; }
-nav { display: grid; gap: 5px; }
+.rail nav { flex: 1; display: flex; flex-direction: column; gap: 5px; }
 .nav {
   display: flex; align-items: center; gap: 14px; width: 100%; padding: 12px 14px;
   border: none; border-radius: 24px; background: transparent; color: var(--on-surface-variant); text-align: left;
 }
 .nav:hover { background: var(--surface-container-high); }
 .nav.selected { background: var(--primary-container); color: var(--on-primary-container); font-weight: 620; }
-.rail-footer { margin-top: auto; display: flex; align-items: center; gap: 9px; color: var(--on-surface-variant); padding: 12px 8px 0; font-size: 12px; }
-.rail-footer .material-symbols-rounded { font-size: 17px; }
+.nav-bottom { margin-top: auto; }
 main { min-width: 0; }
 .top {
   min-height: 76px; padding: 16px 31px; border-bottom: 1px solid var(--outline-variant);
@@ -47,6 +45,7 @@ h1 { font-size: 24px; font-weight: 600; }
 h2 { font-size: 20px; font-weight: 620; }
 h3 { font-size: 14px; font-weight: 650; }
 .content { padding: 24px 31px 32px; max-width: 1230px; margin-inline: auto; }
+.settings-sections { flex-wrap: wrap; margin-bottom: 16px; }
 .recorder {
   border-radius: 24px; background: var(--surface-container-low);
   border: 1px solid var(--outline-variant); padding: 22px 24px; display: grid; gap: 13px;

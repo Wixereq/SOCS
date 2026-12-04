@@ -1,11 +1,11 @@
-use crate::{Choice, media::{AUDIO_RATE, Pixels, Sound}, settings::{self, Settings, Source}};
+use crate::{Choice, linux_dma, media::{AUDIO_RATE, Pixels, Sound}, settings::{self, Settings, Source}};
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::{PersistMode, screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType}};
 use ffmpeg_next::format::Pixel;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use pipewire::{self as pw, spa};
-use spa::{param::{ParamType, audio::{AudioFormat, AudioInfoRaw}, format::{FormatProperties, MediaSubtype, MediaType}, video::{VideoFormat, VideoInfoRaw}}, pod::{Object, Pod, Property, Value, serialize::PodSerializer}, utils::{Direction, Id, SpaTypes}};
-use std::{cell::{Cell, RefCell}, io::Cursor, rc::Rc, sync::{atomic::{AtomicBool, Ordering}, mpsc::SyncSender}, time::{Duration, Instant}};
+use spa::{param::{ParamType, audio::{AudioFormat, AudioInfoRaw}, format::{FormatProperties, MediaSubtype, MediaType}, video::{VideoFormat, VideoInfoRaw}}, pod::{ChoiceValue, Object, Pod, Property, PropertyFlags, Value, serialize::PodSerializer}, utils::{Choice as SpaChoice, ChoiceEnum, ChoiceFlags, Direction, Id, SpaTypes}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, io::Cursor, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, SyncSender}}, time::{Duration, Instant}};
 
 const LOOP_WAIT: pw::loop_::Timeout = pw::loop_::Timeout::Finite(Duration::from_millis(100));
 
@@ -13,109 +13,258 @@ fn elapsed(epoch: Instant) -> i64 { epoch.elapsed().as_micros() as i64 }
 
 pub(crate) fn sources(_source: Source) -> Result<Vec<Choice>> { Ok(Vec::new()) }
 
-pub(crate) fn video(settings: &Settings, stop: &AtomicBool, epoch: Instant, output: SyncSender<Pixels>) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+pub(crate) fn video(settings: &Settings, stop: &AtomicBool, prefer_dma: &AtomicBool, epoch: Instant,
+                    output: SyncSender<Pixels>) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let token_path = settings::config_dir()?.join(match settings.source {
         Source::Monitor => "monitor-token.json",
         Source::Window => "window-token.json",
     });
-    let token: Option<String> = settings::read_json(&token_path)?;
-    let granted = runtime.block_on(async {
-        tokio::select! {
-            result = async {
-                let portal = Screencast::new().await?;
-                let session = portal.create_session(Default::default()).await?;
-                let source = match settings.source { Source::Monitor => SourceType::Monitor, Source::Window => SourceType::Window };
-                let mut options = SelectSourcesOptions::default().set_sources(Some(source.into()))
-                    .set_multiple(false).set_persist_mode(PersistMode::ExplicitlyRevoked).set_restore_token(token.as_deref());
-                if portal.available_cursor_modes().await?.contains(CursorMode::Embedded) {
-                    options = options.set_cursor_mode(CursorMode::Embedded);
-                }
-                portal.select_sources(&session, options).await?.response()?;
-                let details = portal.start(&session, None, Default::default()).await?.response()?;
-                let node = details.streams().first().context("The portal returned no capture source")?.pipe_wire_node_id();
-                settings::write_json(&token_path, &details.restore_token())?;
-                let fd = portal.open_pipe_wire_remote(&session, Default::default()).await?;
-                Ok::<_, anyhow::Error>((session, fd, node))
-            } => result.map(Some),
-            _ = async {
-                while !stop.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(100)).await; }
-            } => Ok(None)
-        }
+    let token: Option<String> = settings::read_json(&token_path).unwrap_or(None);
+    let (portal, session) = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let portal = Screencast::new().await?;
+            let session = portal.create_session(Default::default()).await?;
+            Ok::<_, anyhow::Error>((portal, session))
+        }).await.context("Timed out opening the desktop capture portal")?
     })?;
-    let Some((session, fd, node)) = granted else { return Ok(()) };
-    let result = pipewire_video(fd, node, settings.fps, stop, epoch, output);
-    let _ = runtime.block_on(session.close());
+    let result = (|| {
+        let mut closed = Box::pin(runtime.block_on(session.receive_closed())?);
+        let granted = runtime.block_on(async {
+            tokio::select! {
+                result = async {
+                    let source = match settings.source { Source::Monitor => SourceType::Monitor, Source::Window => SourceType::Window };
+                    let mut options = SelectSourcesOptions::default().set_sources(Some(source.into())).set_multiple(false);
+                    if portal.version() >= 4 {
+                        options = options.set_persist_mode(PersistMode::ExplicitlyRevoked).set_restore_token(token.as_deref());
+                    }
+                    if portal.available_cursor_modes().await?.contains(CursorMode::Embedded) {
+                        options = options.set_cursor_mode(CursorMode::Embedded);
+                    }
+                    portal.select_sources(&session, options).await?.response()?;
+                    let details = portal.start(&session, None, Default::default()).await?.response()?;
+                    let node = details.streams().first().context("The portal returned no capture source")?.pipe_wire_node_id();
+                    let fd = portal.open_pipe_wire_remote(&session, Default::default()).await?;
+                    if let Err(error) = settings::write_json(&token_path, &details.restore_token()) {
+                        eprintln!("Could not store the desktop capture restore token: {error:#}");
+                    }
+                    Ok::<_, anyhow::Error>((fd, node))
+                } => result.map(Some),
+                _ = closed.next() => bail!("The desktop closed the capture session"),
+                _ = async {
+                    while !stop.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(100)).await; }
+                } => Ok(None)
+            }
+        })?;
+        let Some((fd, node)) = granted else { return Ok(()) };
+        let mut validate = || {
+            ensure!(closed.next().now_or_never().is_none(), "The desktop closed the capture session");
+            Ok(())
+        };
+        let mut video = VideoStream { fps: settings.fps, stop, prefer_dma, epoch, output, validate: &mut validate };
+        let offer_dma = prefer_dma.load(Ordering::Acquire);
+        match video.run(fd, node, offer_dma) {
+            Err(error) if offer_dma && !stop.load(Ordering::Acquire) => {
+                (video.validate)()?;
+                prefer_dma.store(false, Ordering::Release);
+                eprintln!("Retrying desktop capture with shared memory: {error:#}");
+                let fd = runtime.block_on(portal.open_pipe_wire_remote(&session, Default::default()))?;
+                video.run(fd, node, false)
+            }
+            result => result,
+        }
+    })();
+    let _ = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(2), session.close()).await });
     result
 }
 
 fn serialize_format(properties: Vec<Property>) -> Result<Vec<u8>> {
+    serialize_pod(SpaTypes::ObjectParamFormat, ParamType::EnumFormat, properties)
+}
+
+fn serialize_pod(kind: SpaTypes, param: ParamType, properties: Vec<Property>) -> Result<Vec<u8>> {
     let object = Value::Object(Object {
-        type_: SpaTypes::ObjectParamFormat.as_raw(),
-        id: ParamType::EnumFormat.as_raw(),
+        type_: kind.as_raw(),
+        id: param.as_raw(),
         properties,
     });
     Ok(PodSerializer::serialize(Cursor::new(Vec::new()), &object)?.0.into_inner())
 }
 
-fn pipewire_video(fd: std::os::fd::OwnedFd, node: u32, fps: u32, stop: &AtomicBool, epoch: Instant,
-                  output: SyncSender<Pixels>) -> Result<()> {
-    pw::init();
-    let mainloop = pw::main_loop::MainLoopBox::new(None)?;
-    let context = pw::context::ContextBox::new(mainloop.loop_(), None)?;
-    let core = context.connect_fd(fd, None)?;
-    let stream = pw::stream::StreamBox::new(&core, "SOCS ScreenCast", pw::properties::properties! {
-        "media.type" => "Video",
-        "media.category" => "Capture",
-        "media.role" => "Screen",
-        "stream.dont-remix" => "true",
-        "node.dont-reconnect" => "true",
-    })?;
-    let mut last_time = None;
-    let _listener = stream.add_local_listener_with_user_data(VideoInfoRaw::new())
-        .param_changed(|_, info, id, pod| {
-            if id == ParamType::Format.as_raw() && let Some(pod) = pod { let _ = info.parse(pod); }
-        })
-        .process(move |stream, info| {
-            let Some(mut buffer) = stream.dequeue_buffer() else { return; };
-            let time = elapsed(epoch);
-            let frame_number = time * i64::from(fps) / 1_000_000;
-            if last_time == Some(frame_number) { return; }
-            let size = info.size();
-            if !(2..=16384).contains(&size.width) || !(2..=16384).contains(&size.height) { return; }
-            let pixel = match info.format() {
-                VideoFormat::BGRx => Pixel::BGRZ, VideoFormat::RGBx => Pixel::RGBZ,
-                VideoFormat::BGRA => Pixel::BGRA, VideoFormat::RGBA => Pixel::RGBA,
-                _ => return,
-            };
-            let Some(data) = buffer.datas_mut().first_mut() else { return };
-            let offset = data.chunk().offset() as usize;
-            let row = size.width as usize * 4;
-            let stride = data.chunk().stride().unsigned_abs() as usize;
-            let needed = (size.height as usize - 1) * stride + row;
-            if stride < row || needed > data.chunk().size() as usize || data.chunk().stride() < 0 { return; }
-            let Some(bytes) = data.data().and_then(|bytes| bytes.get(offset..offset + needed)) else { return };
-            last_time = Some(frame_number);
-            let _ = output.try_send(Pixels { width: size.width, height: size.height, stride,
-                format: pixel, data: bytes.to_vec(), timestamp_us: time });
-        }).register()?;
-    let formats = [VideoFormat::BGRx, VideoFormat::BGRA, VideoFormat::RGBx, VideoFormat::RGBA]
-        .into_iter().map(|format| serialize_format(vec![
-            Property::new(FormatProperties::MediaType.as_raw(), Value::Id(Id(MediaType::Video.as_raw()))),
-            Property::new(FormatProperties::MediaSubtype.as_raw(), Value::Id(Id(MediaSubtype::Raw.as_raw()))),
-            Property::new(FormatProperties::VideoFormat.as_raw(), Value::Id(Id(format.as_raw()))),
-        ])).collect::<Result<Vec<_>>>()?;
-    let mut pods = formats.iter().filter_map(|bytes| Pod::from_bytes(bytes)).collect::<Vec<_>>();
-    stream.connect(Direction::Input, Some(node),
-        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS, &mut pods)?;
-    drive(mainloop.loop_(), &stream, stop)
+struct VideoStream<'a> {
+    fps: u32,
+    stop: &'a AtomicBool,
+    prefer_dma: &'a AtomicBool,
+    epoch: Instant,
+    output: SyncSender<Pixels>,
+    validate: &'a mut dyn FnMut() -> Result<()>,
 }
 
-fn drive(loop_: &pw::loop_::Loop, stream: &pw::stream::Stream, stop: &AtomicBool) -> Result<()> {
+impl VideoStream<'_> {
+    fn run(&mut self, fd: std::os::fd::OwnedFd, node: u32, offer_dma: bool) -> Result<()> {
+        pw::init();
+        let mainloop = pw::main_loop::MainLoopBox::new(None)?;
+        let context = pw::context::ContextBox::new(mainloop.loop_(), None)?;
+        let core = context.connect_fd(fd, None)?;
+        let stream = pw::stream::StreamBox::new(&core, "SOCS ScreenCast", pw::properties::properties! {
+            "media.type" => "Video",
+            "media.category" => "Capture",
+            "media.role" => "Screen",
+            "stream.dont-remix" => "true",
+            "node.dont-reconnect" => "true",
+        })?;
+        let fps = self.fps;
+        let epoch = self.epoch;
+        let output = self.output.clone();
+        let mut last_time = None;
+        let ready = Rc::new(Cell::new(false));
+        let ready_for_capture = ready.clone();
+        let error = Rc::new(RefCell::new(None));
+        let negotiate_error = error.clone();
+        let capture_error = error.clone();
+        let leases = Rc::new(RefCell::new(HashMap::new()));
+        let removed = leases.clone();
+        let capture_leases = leases.clone();
+        let (release, releases) = mpsc::channel();
+        let mut generation = 0u64;
+        let _listener = stream.add_local_listener_with_user_data((VideoInfoRaw::new(), false))
+            .param_changed(move |stream, (info, dma), id, pod| {
+                if id != ParamType::Format.as_raw() { return; }
+                let Some(pod) = pod else { return; };
+                let result = (|| {
+                    info.parse(pod)?;
+                    *dma = pod.as_object()?.find_prop(Id(FormatProperties::VideoModifier.as_raw())).is_some();
+                    let memory_types = if *dma { 1 << spa::sys::SPA_DATA_DmaBuf }
+                        else { (1 << spa::sys::SPA_DATA_MemFd) | (1 << spa::sys::SPA_DATA_MemPtr) };
+                    let values = serialize_pod(SpaTypes::ObjectParamBuffers, ParamType::Buffers, vec![
+                        Property::new(spa::sys::SPA_PARAM_BUFFERS_dataType,
+                            Value::Choice(ChoiceValue::Int(SpaChoice(ChoiceFlags::empty(), ChoiceEnum::Flags {
+                                default: memory_types, flags: vec![memory_types],
+                            })))),
+                    ])?;
+                    stream.update_params(&mut [Pod::from_bytes(&values).context("Invalid PipeWire buffer parameters")?])?;
+                    Ok::<_, anyhow::Error>(())
+                })();
+                if let Err(failure) = result { *negotiate_error.borrow_mut() = Some(failure); }
+            })
+            .remove_buffer(move |_, _, buffer| { removed.borrow_mut().remove(&(buffer as usize)); })
+            .process(move |stream, (info, dma)| {
+                let time = elapsed(epoch);
+                let frame_number = time * i64::from(fps) / 1_000_000;
+                if last_time == Some(frame_number) || capture_error.borrow().is_some() {
+                    drop(stream.dequeue_buffer());
+                    return;
+                }
+                let size = info.size();
+                if !(2..=16384).contains(&size.width) || !(2..=16384).contains(&size.height) {
+                    drop(stream.dequeue_buffer());
+                    return;
+                }
+                let pixel = match info.format() {
+                    VideoFormat::BGRx => Pixel::BGRZ, VideoFormat::RGBx => Pixel::RGBZ,
+                    VideoFormat::BGRA => Pixel::BGRA, VideoFormat::RGBA => Pixel::RGBA,
+                    _ => { drop(stream.dequeue_buffer()); return; }
+                };
+                if *dma {
+                    // PipeWire is the only thread allowed to return these leased buffers.
+                    let buffer = unsafe { stream.dequeue_raw_buffer() };
+                    if buffer.is_null() { return; }
+                    generation = generation.wrapping_add(1);
+                    let address = buffer as usize;
+                    capture_leases.borrow_mut().insert(address, generation);
+                    let lease = linux_dma::Release { address, generation, released: release.clone() };
+                    let plane = (|| {
+                        let data = unsafe {
+                            let spa = (*buffer).buffer.as_ref().context("Missing SPA buffer")?;
+                            ensure!(spa.n_datas == 1, "Unsupported DMA-BUF plane layout");
+                            spa.datas.as_ref().context("Missing DMA-BUF data")?
+                        };
+                        ensure!(data.type_ == spa::sys::SPA_DATA_DmaBuf, "PipeWire supplied a non-DMA buffer");
+                        // This data belongs to the dequeued buffer represented by the lease.
+                        unsafe { linux_dma::Plane::from_pipewire(data, pixel, info.modifier(), lease, size.width, size.height) }
+                    })();
+                    match plane {
+                        Ok(Some(plane)) => {
+                            last_time = Some(frame_number);
+                            ready_for_capture.set(true);
+                            let _ = output.try_send(Pixels { width: size.width, height: size.height, stride: 0,
+                                format: pixel, data: Vec::new(), timestamp_us: time, dma: Some(Arc::new(plane)) });
+                        }
+                        Ok(None) => {}
+                        Err(failure) => *capture_error.borrow_mut() = Some(failure),
+                    }
+                    return;
+                }
+                let Some(mut buffer) = stream.dequeue_buffer() else { return; };
+                let Some(data) = buffer.datas_mut().first_mut() else { return };
+                let offset = data.chunk().offset() as usize;
+                let row = size.width as usize * 4;
+                let stride = data.chunk().stride().unsigned_abs() as usize;
+                let needed = (size.height as usize - 1) * stride + row;
+                if stride < row || needed > data.chunk().size() as usize || data.chunk().stride() < 0 { return; }
+                let Some(bytes) = data.data().and_then(|bytes| bytes.get(offset..offset + needed)) else { return };
+                last_time = Some(frame_number);
+                ready_for_capture.set(true);
+                let _ = output.try_send(Pixels { width: size.width, height: size.height, stride,
+                    format: pixel, data: bytes.to_vec(), timestamp_us: time, dma: None });
+            }).register()?;
+        let format = |format: VideoFormat, dma| {
+            let mut properties = vec![
+                Property::new(FormatProperties::MediaType.as_raw(), Value::Id(Id(MediaType::Video.as_raw()))),
+                Property::new(FormatProperties::MediaSubtype.as_raw(), Value::Id(Id(MediaSubtype::Raw.as_raw()))),
+                Property::new(FormatProperties::VideoFormat.as_raw(), Value::Id(Id(format.as_raw()))),
+            ];
+            if dma {
+                properties.push(Property {
+                    key: FormatProperties::VideoModifier.as_raw(),
+                    flags: PropertyFlags::MANDATORY | PropertyFlags::DONT_FIXATE,
+                    value: Value::Choice(ChoiceValue::Long(SpaChoice(ChoiceFlags::empty(), ChoiceEnum::Enum {
+                        default: linux_dma::LINEAR as i64,
+                        alternatives: vec![linux_dma::LINEAR as i64, linux_dma::IMPLICIT as i64],
+                    }))),
+                });
+            }
+            serialize_format(properties)
+        };
+        let mut formats = Vec::new();
+        if offer_dma {
+            for pixel in [VideoFormat::BGRx, VideoFormat::BGRA] { formats.push(format(pixel, true)?); }
+        }
+        for pixel in [VideoFormat::BGRx, VideoFormat::BGRA, VideoFormat::RGBx, VideoFormat::RGBA] {
+            formats.push(format(pixel, false)?);
+        }
+        let mut pods = formats.iter().filter_map(|bytes| Pod::from_bytes(bytes)).collect::<Vec<_>>();
+        stream.connect(Direction::Input, Some(node),
+            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS, &mut pods)?;
+        let started = Instant::now();
+        drive(mainloop.loop_(), &stream, self.stop, || {
+            (self.validate)()?;
+            for (address, generation) in releases.try_iter() {
+                let valid = {
+                    let mut active = leases.borrow_mut();
+                    active.get(&address) == Some(&generation) && active.remove(&address).is_some()
+                };
+                if valid {
+                    unsafe { stream.queue_raw_buffer(address as *mut pw::sys::pw_buffer) };
+                }
+            }
+            if let Some(error) = error.borrow_mut().take() { return Err(error); }
+            ensure!(!offer_dma || self.prefer_dma.load(Ordering::Acquire), "DMA-BUF import was rejected");
+            ensure!(ready.get() || started.elapsed() < Duration::from_secs(8),
+                "The screen capture stream delivered no usable video frames");
+            Ok(())
+        })
+    }
+}
+
+fn drive(loop_: &pw::loop_::Loop, stream: &pw::stream::Stream, stop: &AtomicBool,
+         mut validate: impl FnMut() -> Result<()>) -> Result<()> {
     let mut connected = false;
     let start = Instant::now();
     while !stop.load(Ordering::Acquire) {
         loop_.iterate(LOOP_WAIT);
+        if stop.load(Ordering::Acquire) { break; }
+        validate()?;
         match stream.state() {
             pw::stream::StreamState::Error(message) => bail!("PipeWire: {message}"),
             pw::stream::StreamState::Streaming => connected = true,
@@ -162,6 +311,28 @@ pub(crate) fn audio_targets() -> Result<Vec<Choice>> {
     Ok(choices)
 }
 
+#[derive(Default)]
+struct AudioLinks {
+    selected_node: Option<u32>,
+    links: HashMap<u32, (u32, u32)>,
+}
+
+impl AudioLinks {
+    fn remove(&mut self, id: u32) {
+        self.links.remove(&id);
+        if self.selected_node == Some(id) {
+            self.selected_node = None;
+        }
+    }
+
+    fn verified(&self, capture_node: u32) -> bool {
+        let Some(source) = self.selected_node else { return false };
+        let mut incoming = self.links.values().filter(|(_, input)| *input == capture_node);
+        incoming.next().is_some_and(|(output, _)| *output == source)
+            && incoming.all(|(output, _)| *output == source)
+    }
+}
+
 pub(crate) fn audio(settings: &Settings, target: Option<String>, stop: &AtomicBool, epoch: Instant, output: SyncSender<Sound>) -> Result<()> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopBox::new(None)?;
@@ -173,15 +344,43 @@ pub(crate) fn audio(settings: &Settings, target: Option<String>, stop: &AtomicBo
         "media.category" => "Capture",
         "media.role" => "Screen",
     };
-    if settings.source == Source::Monitor {
+    let target = if settings.source == Source::Monitor {
         properties.insert("stream.capture.sink", "true");
+        None
     } else {
         let target = target.context("Choose the captured application's audio stream")?;
-        ensure!(audio_targets()?.iter().any(|choice| choice.id == target), "The selected application audio stream is gone");
-        properties.insert("target.object", target);
+        ensure!(target.parse::<u64>().is_ok(), "Invalid PipeWire application stream identifier");
+        properties.insert("target.object", target.as_str());
         properties.insert("node.dont-fallback", "true");
         properties.insert("node.dont-reconnect", "true");
-    }
+        properties.insert("node.dont-move", "true");
+        Some(target)
+    };
+    let graph = Rc::new(RefCell::new(AudioLinks::default()));
+    let registry = target.as_ref().map(|_| core.get_registry()).transpose()?;
+    let _graph_listener = registry.as_ref().zip(target).map(|(registry, serial)| {
+        let added = graph.clone();
+        let removed = graph.clone();
+        registry.add_listener_local()
+            .global(move |global| {
+                let Some(properties) = &global.props else { return };
+                let mut graph = added.borrow_mut();
+                if global.type_ == pw::types::ObjectType::Node
+                    && properties.get("media.class") == Some("Stream/Output/Audio")
+                    && properties.get("object.serial") == Some(serial.as_str())
+                {
+                    graph.selected_node = Some(global.id);
+                }
+                if global.type_ == pw::types::ObjectType::Link
+                    && let (Some(output), Some(input)) = (properties.get("link.output.node"), properties.get("link.input.node"))
+                    && let (Ok(output), Ok(input)) = (output.parse(), input.parse())
+                {
+                    graph.links.insert(global.id, (output, input));
+                }
+            })
+            .global_remove(move |id| removed.borrow_mut().remove(id))
+            .register()
+    });
     let stream = pw::stream::StreamBox::new(&core, "SOCS Replay Audio", properties)?;
     let mut info = AudioInfoRaw::new();
     info.set_format(AudioFormat::F32LE);
@@ -193,9 +392,17 @@ pub(crate) fn audio(settings: &Settings, target: Option<String>, stop: &AtomicBo
     info.set_position(positions);
     let values = serialize_format(info.into())?;
     let mut pods = [Pod::from_bytes(&values).context("Could not build the PipeWire audio format")?];
+    let verify_graph = registry.is_some();
+    let graph_for_capture = graph.clone();
+    let was_verified = Rc::new(Cell::new(false));
+    let verified_for_capture = was_verified.clone();
     let _listener = stream.add_local_listener_with_user_data(())
         .process(move |stream, _| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            if verify_graph {
+                if !graph_for_capture.borrow().verified(stream.node_id()) { return; }
+                verified_for_capture.set(true);
+            }
             let Some(data) = buffer.datas_mut().first_mut() else { return };
             let offset = data.chunk().offset() as usize;
             let size = data.chunk().size() as usize;
@@ -210,7 +417,15 @@ pub(crate) fn audio(settings: &Settings, target: Option<String>, stop: &AtomicBo
         }).register()?;
     stream.connect(Direction::Input, None,
         pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS, &mut pods)?;
-    drive(mainloop.loop_(), &stream, stop)
+    let connected_at = Instant::now();
+    drive(mainloop.loop_(), &stream, stop, || {
+        if verify_graph && !graph.borrow().verified(stream.node_id()) {
+            ensure!(!was_verified.get(), "The selected application audio link was lost. Select the app again.");
+            ensure!(connected_at.elapsed() < Duration::from_secs(8),
+                "Could not verify an audio link to the selected application stream");
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn notify(message: &str) {
@@ -248,4 +463,26 @@ pub(crate) fn shortcut(mut save: impl FnMut() + Send + 'static, mut status: impl
         };
         if let Err(error) = run() { status(format!("Shortcut unavailable: {error:#}")); }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AudioLinks;
+
+    #[test]
+    fn application_audio_rejects_mixed_and_reused_links() {
+        let mut graph = AudioLinks { selected_node: Some(20), ..Default::default() };
+        assert!(!graph.verified(30));
+        graph.links.insert(1, (20, 30));
+        graph.links.insert(2, (20, 30));
+        graph.links.insert(3, (31, 32));
+        assert!(graph.verified(30));
+        graph.links.insert(4, (21, 30));
+        assert!(!graph.verified(30));
+        graph.remove(4);
+        assert!(graph.verified(30));
+        graph.remove(20);
+        graph.links.insert(5, (20, 30));
+        assert!(!graph.verified(30));
+    }
 }

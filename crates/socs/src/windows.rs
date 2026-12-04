@@ -44,7 +44,7 @@ fn selected_window(settings: &Settings) -> Result<Window> {
         .context("The saved capture window is no longer available. Select it again.")
 }
 
-pub(crate) fn video(settings: &Settings, stop: &AtomicBool, epoch: Instant, output: SyncSender<Pixels>) -> Result<()> {
+pub(crate) fn video(settings: &Settings, stop: &AtomicBool, _prefer_dma: &AtomicBool, epoch: Instant, output: SyncSender<Pixels>) -> Result<()> {
     let flags = (epoch, settings.fps, output);
     match settings.source {
         Source::Window => capture(selected_window(settings)?, flags, stop),
@@ -133,7 +133,7 @@ pub(crate) fn audio(settings: &Settings, _: Option<String>, stop: &AtomicBool, e
     let _com = Com;
     let mut client = match settings.source {
         Source::Window => AudioClient::new_application_loopback_client(selected_window(settings)?.process_id()?, true)?,
-        Source::Monitor => DeviceEnumerator::new()?.get_default_device(&Direction::Render)?.get_iaudioclient()?,
+        Source::Monitor => DeviceEnumerator::new()?.get_default_device(Direction::Render)?.get_iaudioclient()?,
     };
     let format = WaveFormat::new(32, 32, SampleType::Float, AUDIO_RATE as usize, 2, None);
     client.initialize_client(&format, Direction::Capture, StreamMode::EventsShared {
