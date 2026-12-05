@@ -8,6 +8,7 @@ import "@fontsource-variable/roboto/wght.css";
 import { glyphs } from "./assets/icons";
 import { ClipView, Thumbnail, type Clip } from "./player";
 import { Select } from "./select";
+import { ColorPicker } from "./color";
 import "./style.css";
 
 type Source = "monitor" | "window";
@@ -304,7 +305,7 @@ function App() {
                 <button type="button" className={settings.dark ? "outlined" : "tonal active"} onClick={() => update("dark", false)}><Icon name="light_mode" /> Light</button>
                 <button type="button" className={settings.dark ? "tonal active" : "outlined"} onClick={() => update("dark", true)}><Icon name="dark_mode" /> Dark</button>
               </div>
-              <Row label="Seed color"><input type="color" value={settings.seed_color} onChange={(event) => update("seed_color", event.currentTarget.value)} /></Row>
+              <ColorPicker label="Seed color" value={settings.seed_color} onChange={(value) => update("seed_color", value)} />
             </section>}
             {activeSettings === "Appearance" && launcherInstalled !== null && <section className="panel launcher-panel">
               <h2>Application menu shortcut</h2>
