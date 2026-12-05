@@ -7,6 +7,7 @@ import { argbFromHex, hexFromArgb, Hct, MaterialDynamicColors, SchemeTonalSpot }
 import "@fontsource-variable/roboto/wght.css";
 import { glyphs } from "./assets/icons";
 import { ClipView, Thumbnail, type Clip } from "./player";
+import { Select } from "./select";
 import "./style.css";
 
 type Source = "monitor" | "window";
@@ -39,6 +40,8 @@ const initialTheme = "#b3a5ff";
 const colors = {
   primary: MaterialDynamicColors.primary, onPrimary: MaterialDynamicColors.onPrimary,
   primaryContainer: MaterialDynamicColors.primaryContainer, onPrimaryContainer: MaterialDynamicColors.onPrimaryContainer,
+  secondaryContainer: MaterialDynamicColors.secondaryContainer, onSecondaryContainer: MaterialDynamicColors.onSecondaryContainer,
+  shadow: MaterialDynamicColors.shadow,
   surface: MaterialDynamicColors.surface, onSurface: MaterialDynamicColors.onSurface,
   surfaceContainer: MaterialDynamicColors.surfaceContainer,
   surfaceContainerLow: MaterialDynamicColors.surfaceContainerLow,
@@ -217,9 +220,9 @@ function App() {
                   onClick={() => { update("source", source); update("capture_target", null); }}>
                   <Icon name={source === "monitor" ? "monitor" : "web_asset"} />{source === "monitor" ? "Full monitor" : "Specific window"}</button>)}
               </div>
-              {sources.length > 0 ? <Row label="Source"><select value={settings.capture_target ?? ""} onChange={(event) => update("capture_target", event.currentTarget.value || null)}>
-                <option value="">Select a source</option>{sources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}
-              </select></Row> : <p>The desktop will ask you to confirm the source when you start recording.</p>}
+              {sources.length > 0 ? <Select label="Source" value={settings.capture_target ?? ""}
+                onChange={(value) => update("capture_target", value || null)}
+                options={[{ value: "", label: "Select a source" }, ...sources.map((source) => ({ value: source.id, label: source.label }))]} /> : <p>The desktop will ask you to confirm the source when you start recording.</p>}
               <Row label="Clip folder"><div className="folder"><input value={settings.clips} onChange={(event) => update("clips", event.currentTarget.value)} />
                 <button className="outlined" type="button" onClick={() => void open({ directory: true, defaultPath: settings.clips })
                   .then((directory) => { if (directory) update("clips", directory); }).catch(error)}><Icon name="folder_open" /> Browse</button></div></Row>
@@ -229,31 +232,30 @@ function App() {
               <label className="toggle"><input type="checkbox" checked={settings.audio} onChange={(event) => update("audio", event.currentTarget.checked)} />
                 {settings.source === "window" ? "Capture application audio" : "Capture system audio"}</label>
               <p>Current audio status: {status?.audio ?? "off"}</p>
-              {showAppAudioPicker && <><div className="folder"><Row label="Application audio stream">
-                <select disabled={!recording || status?.audio === "off"} value={status?.audio_target ?? ""} onChange={(event) =>
-                  void call("set_audio_target", event.currentTarget.value || null).then(refreshStatus).catch(error)}>
-                  <option value="">No stream selected</option>
-                  {status?.audio_target && !audioSources.some((source) => source.id === status.audio_target) &&
-                    <option value={status.audio_target}>Previously selected stream</option>}
-                  {audioSources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}
-                </select></Row><button type="button" className="outlined" onClick={() => setRefresh((value) => value + 1)}><Icon name="refresh" /> Refresh</button></div>
+              {showAppAudioPicker && <><div className="folder"><Select label="Application audio stream"
+                disabled={!recording || status?.audio === "off"} value={status?.audio_target ?? ""}
+                onChange={(value) => void call("set_audio_target", value || null).then(refreshStatus).catch(error)}
+                options={[{ value: "", label: "No stream selected" },
+                  ...(status?.audio_target && !audioSources.some((source) => source.id === status.audio_target)
+                    ? [{ value: status.audio_target, label: "Previously selected stream" }] : []),
+                  ...audioSources.map((source) => ({ value: source.id, label: source.label }))]} /><button type="button" className="outlined" onClick={() => setRefresh((value) => value + 1)}><Icon name="refresh" /> Refresh</button></div>
                 <p>On Linux, start the window capture, play sound in that app, then select its stream here.</p></>}
             </section>}
             {activeSettings === "Quality" && <section className="panel">
               <h2>Recording quality</h2>
               <div className="fields">
-                <Row label="Video codec"><select value={settings.codec} onChange={(event) => { update("codec", event.currentTarget.value as Codec); update("encoder", null); }}>
-                  <option value="h264">H.264</option><option value="hevc">HEVC</option><option value="av1">AV1</option></select></Row>
-                <Row label="Encoder and adapter"><select value={settings.encoder ? `${settings.encoder.name}|${settings.encoder.adapter}` : ""}
-                  onChange={(event) => {
-                    const [name, adapter] = event.currentTarget.value.split("|");
+                <Select label="Video codec" value={settings.codec}
+                  onChange={(value) => { update("codec", value as Codec); update("encoder", null); }}
+                  options={[{ value: "h264", label: "H.264" }, { value: "hevc", label: "HEVC" }, { value: "av1", label: "AV1" }]} />
+                <Select label="Encoder and adapter" value={settings.encoder ? `${settings.encoder.name}|${settings.encoder.adapter}` : ""}
+                  onChange={(value) => {
+                    const [name, adapter] = value.split("|");
                     update("encoder", name ? { name, adapter } : null);
-                  }}>
-                  <option value="">Automatic</option>
-                  {settings.encoder && !encoders.some((entry) => entry.id === `${settings.encoder?.name}|${settings.encoder?.adapter}`) &&
-                    <option value={`${settings.encoder.name}|${settings.encoder.adapter}`}>{settings.encoder.name} · {settings.encoder.adapter}</option>}
-                  {encoders.map((encoder) => <option key={encoder.id} value={encoder.id}>{encoder.label}</option>)}
-                </select></Row>
+                  }}
+                  options={[{ value: "", label: "Automatic" },
+                    ...(settings.encoder && !encoders.some((entry) => entry.id === `${settings.encoder?.name}|${settings.encoder?.adapter}`)
+                      ? [{ value: `${settings.encoder.name}|${settings.encoder.adapter}`, label: `${settings.encoder.name} · ${settings.encoder.adapter}` }] : []),
+                    ...encoders.map((encoder) => ({ value: encoder.id, label: encoder.label }))]} />
                 <NumberField label="Maximum height (px)" value={settings.max_height} min={144} max={4320} change={(value) => update("max_height", value)} />
                 <NumberField label="Frame rate (fps)" value={settings.fps} min={1} max={144} change={(value) => update("fps", value)} />
                 <NumberField label="Video bitrate (Mbps)" value={settings.bitrate_mbps} min={1} max={200} change={(value) => update("bitrate_mbps", value)} />
