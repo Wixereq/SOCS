@@ -37,6 +37,7 @@ pub struct Settings {
     pub source: Source,
     pub capture_target: Option<String>,
     pub audio: bool,
+    pub microphone: bool,
     pub codec: Codec,
     pub encoder: Option<EncoderChoice>,
     pub max_height: u32,
@@ -55,7 +56,7 @@ impl Default for Settings {
             .map(|dirs| dirs.video_dir().unwrap_or_else(|| dirs.home_dir()).join("SOCS"))
             .unwrap_or_else(|| std::env::temp_dir().join("SOCS"));
         Self {
-            source: Source::Monitor, capture_target: None, audio: true, codec: Codec::H264,
+            source: Source::Monitor, capture_target: None, audio: true, microphone: false, codec: Codec::H264,
             encoder: None, max_height: 1080, fps: 60, bitrate_mbps: 12, replay_seconds: 30,
             replay_mib: 256, clips, dark: true, seed_color: "#b3a5ff".into(),
         }

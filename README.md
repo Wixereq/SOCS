@@ -48,7 +48,7 @@ cargo build --locked -p socs -p socs-desktop
 
 ## Run and test
 
-Start recording explicitly from the dashboard or with `socs start`. On KDE, the default shortcut for saving a replay is `Ctrl+Shift+F10`. Under **Settings → Quality**, the encoder list shows the combinations that passed a runtime probe for the selected codec.
+Start recording explicitly from the dashboard or with `socs start`. On KDE, SOCS suggests `Ctrl+Shift+F10` for saving a replay. After KDE registers the action, use **Dashboard → Replay shortcut → Customize** to open its System Settings entry when supported by the desktop portal. Under **Settings → Quality**, the encoder list shows the combinations that passed a runtime probe for the selected codec.
 
 ```sh
 ./target/debug/socs status
@@ -58,6 +58,10 @@ Start recording explicitly from the dashboard or with `socs start`. On KDE, the 
 ```
 
 Use **Quit SOCS** from the tray when restarting after a rebuild so the app also shuts down the old recording engine.
+
+Under **Settings → Audio**, enable **Capture microphone** and apply your changes before the next recording. SOCS uses the default input device and mixes it with playback audio when both are enabled.
+
+For Linux testing, open **Settings → Appearance → Application menu shortcut** to add or remove a launcher for the current SOCS build.
 
 To run tests or work on the frontend with Vite hot reload:
 

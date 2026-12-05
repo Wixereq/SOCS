@@ -22,6 +22,8 @@ pub enum Command {
     AudioTargets,
     SetAudioTarget(Option<String>),
     Encoders(Codec),
+    ConfigureShortcut,
+    RetryShortcut,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -184,5 +186,18 @@ fn handle(engine: &Engine, command: Command) -> Result<Value> {
         Command::AudioTargets => json!(engine::audio_targets()?),
         Command::SetAudioTarget(target) => json!(engine.set_audio_target(target)?),
         Command::Encoders(codec) => json!(engine::encoders(codec)),
+        Command::ConfigureShortcut => {
+            #[cfg(target_os = "linux")]
+            engine.configure_shortcut()?;
+            #[cfg(not(target_os = "linux"))]
+            bail!("Desktop shortcut settings are unavailable on this platform");
+            #[cfg(target_os = "linux")]
+            Value::Null
+        }
+        Command::RetryShortcut => {
+            #[cfg(target_os = "linux")]
+            engine.enable_shortcut();
+            Value::Null
+        }
     })
 }

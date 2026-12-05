@@ -1,4 +1,4 @@
-use crate::{Choice, media::{AUDIO_RATE, Candidate, Pixels, Sound}, settings::{Codec, Settings, Source}};
+use crate::{Choice, audio_mix::AudioInput, media::{AUDIO_RATE, Candidate, Pixels, Sound}, settings::{Codec, Settings, Source}};
 use anyhow::{Context as _, Result, ensure};
 use ffmpeg_next::format::Pixel;
 use std::{sync::{atomic::{AtomicBool, Ordering}, mpsc::SyncSender}, thread, time::{Duration, Instant}};
@@ -125,15 +125,17 @@ pub(crate) fn encoder_candidates(codec: Codec) -> Vec<Candidate> {
 
 pub(crate) fn audio_targets() -> Result<Vec<Choice>> { Ok(Vec::new()) }
 
-pub(crate) fn audio(settings: &Settings, _: Option<String>, stop: &AtomicBool, epoch: Instant, output: SyncSender<Sound>) -> Result<()> {
+pub(crate) fn audio(settings: &Settings, input: AudioInput, _: Option<String>, stop: &AtomicBool,
+                    epoch: Instant, output: SyncSender<Sound>) -> Result<()> {
     use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
     struct Com;
     impl Drop for Com { fn drop(&mut self) { unsafe { wasapi::deinitialize(); } } }
     wasapi::initialize_mta().ok()?;
     let _com = Com;
-    let mut client = match settings.source {
-        Source::Window => AudioClient::new_application_loopback_client(selected_window(settings)?.process_id()?, true)?,
-        Source::Monitor => DeviceEnumerator::new()?.get_default_device(Direction::Render)?.get_iaudioclient()?,
+    let mut client = match (input, settings.source) {
+        (AudioInput::Microphone, _) => DeviceEnumerator::new()?.get_default_device(Direction::Capture)?.get_iaudioclient()?,
+        (AudioInput::Playback, Source::Window) => AudioClient::new_application_loopback_client(selected_window(settings)?.process_id()?, true)?,
+        (AudioInput::Playback, Source::Monitor) => DeviceEnumerator::new()?.get_default_device(Direction::Render)?.get_iaudioclient()?,
     };
     let format = WaveFormat::new(32, 32, SampleType::Float, AUDIO_RATE as usize, 2, None);
     client.initialize_client(&format, Direction::Capture, StreamMode::EventsShared {

@@ -1,4 +1,4 @@
-use crate::{Choice, linux_dma, media::{AUDIO_RATE, Pixels, Sound}, settings::{self, Settings, Source}};
+use crate::{Choice, audio_mix::AudioInput, linux_dma, media::{AUDIO_RATE, Pixels, Sound}, settings::{self, Settings, Source}};
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::{PersistMode, screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType}};
 use ffmpeg_next::format::Pixel;
@@ -16,17 +16,25 @@ pub(crate) fn sources(_source: Source) -> Result<Vec<Choice>> { Ok(Vec::new()) }
 pub(crate) fn video(settings: &Settings, stop: &AtomicBool, prefer_dma: &AtomicBool, epoch: Instant,
                     output: SyncSender<Pixels>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+    // The PipeWire loop polls and drops the portal's D-Bus signal stream between
+    // block_on calls. zbus needs a Tokio handle for that stream's cleanup.
+    let _runtime_guard = runtime.enter();
     let token_path = settings::config_dir()?.join(match settings.source {
         Source::Monitor => "monitor-token.json",
         Source::Window => "window-token.json",
     });
     let token: Option<String> = settings::read_json(&token_path).unwrap_or(None);
     let (portal, session) = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(8), async {
-            let portal = Screencast::new().await?;
-            let session = portal.create_session(Default::default()).await?;
-            Ok::<_, anyhow::Error>((portal, session))
-        }).await.context("Timed out opening the desktop capture portal")?
+        // ashpd's default connection is process-wide. Its Tokio I/O stops when
+        // the runtime that opened it shuts down, so each worker owns a connection.
+        let portal = tokio::time::timeout(Duration::from_secs(8), async {
+            let connection = zbus::Connection::session().await.context("Failed to connect to the desktop session bus")?;
+            Screencast::with_connection(connection).await.context("Failed to open the desktop capture portal")
+        }).await.context("Timed out connecting to the desktop capture portal")??;
+        let session = tokio::time::timeout(Duration::from_secs(8), portal.create_session(Default::default()))
+            .await.context("Timed out creating a desktop capture session")?
+            .context("The desktop capture portal could not create a session")?;
+        Ok::<_, anyhow::Error>((portal, session))
     })?;
     let result = (|| {
         let mut closed = Box::pin(runtime.block_on(session.receive_closed())?);
@@ -333,7 +341,8 @@ impl AudioLinks {
     }
 }
 
-pub(crate) fn audio(settings: &Settings, target: Option<String>, stop: &AtomicBool, epoch: Instant, output: SyncSender<Sound>) -> Result<()> {
+pub(crate) fn audio(settings: &Settings, input: AudioInput, target: Option<String>, stop: &AtomicBool,
+                    epoch: Instant, output: SyncSender<Sound>) -> Result<()> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopBox::new(None)?;
     let context = pw::context::ContextBox::new(mainloop.loop_(), None)?;
@@ -344,7 +353,9 @@ pub(crate) fn audio(settings: &Settings, target: Option<String>, stop: &AtomicBo
         "media.category" => "Capture",
         "media.role" => "Screen",
     };
-    let target = if settings.source == Source::Monitor {
+    let target = if input == AudioInput::Microphone {
+        None
+    } else if settings.source == Source::Monitor {
         properties.insert("stream.capture.sink", "true");
         None
     } else {
@@ -381,7 +392,11 @@ pub(crate) fn audio(settings: &Settings, target: Option<String>, stop: &AtomicBo
             .global_remove(move |id| removed.borrow_mut().remove(id))
             .register()
     });
-    let stream = pw::stream::StreamBox::new(&core, "SOCS Replay Audio", properties)?;
+    let name = match input {
+        AudioInput::Playback => "SOCS Replay Audio",
+        AudioInput::Microphone => "SOCS Microphone",
+    };
+    let stream = pw::stream::StreamBox::new(&core, name, properties)?;
     let mut info = AudioInfoRaw::new();
     info.set_format(AudioFormat::F32LE);
     info.set_rate(AUDIO_RATE);
@@ -440,28 +455,106 @@ pub(crate) fn notify(message: &str) {
     });
 }
 
-pub(crate) fn shortcut(mut save: impl FnMut() + Send + 'static, mut status: impl FnMut(String) + Send + 'static) {
+const REPLAY_SHORTCUT_ID: &str = "save-replay";
+
+fn replay_binding(shortcuts: &[ashpd::desktop::global_shortcuts::Shortcut]) -> Option<String> {
+    let trigger = shortcuts.iter().find(|shortcut| shortcut.id() == REPLAY_SHORTCUT_ID)?.trigger_description();
+    Some(if trigger.is_empty() { "Unassigned".into() } else { trigger.into() })
+}
+
+async fn bind_replay_shortcut(
+    portal: &ashpd::desktop::global_shortcuts::GlobalShortcuts,
+    session: &ashpd::desktop::Session<ashpd::desktop::global_shortcuts::GlobalShortcuts>,
+) -> Result<String> {
+    use ashpd::desktop::{ResponseError, global_shortcuts::NewShortcut};
+    let request = portal.bind_shortcuts(session, &[NewShortcut::new(REPLAY_SHORTCUT_ID, "Save SOCS replay")
+        .preferred_trigger("CTRL+SHIFT+F10")], None, Default::default()).await?;
+    let binding = match request.response() {
+        Ok(bindings) => replay_binding(bindings.shortcuts()),
+        Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
+            // KDE can keep the action available in System Settings without a key.
+            let listed = portal.list_shortcuts(session, Default::default()).await?.response()?;
+            replay_binding(listed.shortcuts())
+        }
+        Err(error) => return Err(error.into()),
+    };
+    binding.context("The desktop portal did not register the replay shortcut")
+}
+
+async fn kde_shortcut_component(connection: &zbus::Connection) -> bool {
+    let Ok(proxy) = zbus::Proxy::new(connection, "org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel").await
+        else { return false };
+    matches!(proxy.call_with_flags::<_, _, zbus::zvariant::OwnedObjectPath>(
+        "getComponent", zbus::proxy::MethodFlags::NoAutoStart.into(), &(crate::LINUX_APP_ID,),
+    ).await, Ok(Some(_)))
+}
+
+pub(crate) fn shortcut(
+    mut save: impl FnMut() + Send + 'static,
+    mut status: impl FnMut(String, bool) + Send + 'static,
+    mut requests: tokio::sync::mpsc::Receiver<std::sync::mpsc::Sender<Result<()>>>,
+) {
     std::thread::spawn(move || {
         let mut run = || -> Result<()> {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
             runtime.block_on(async {
-                use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
-                let portal = GlobalShortcuts::new().await?;
-                let session = portal.create_session(Default::default()).await?;
+                use ashpd::desktop::global_shortcuts::GlobalShortcuts;
+                let connection = zbus::Connection::session().await?;
+                // A recorder started from a terminal may have no desktop identity.
+                // Register before the portal associates this connection with its caller.
+                let registration = ashpd::register_host_app_with_connection(
+                    connection.clone(), crate::LINUX_APP_ID.try_into()?,
+                ).await;
+                let existing_component = kde_shortcut_component(&connection).await;
+                let portal = GlobalShortcuts::with_connection(connection.clone()).await?;
+                let mut session = portal.create_session(Default::default()).await.map_err(|error| {
+                    if let Err(registration) = registration {
+                        anyhow::Error::from(error).context(format!("Could not register the SOCS app ID: {registration}"))
+                    } else {
+                        error.into()
+                    }
+                })?;
                 let mut signals = portal.receive_activated().await?;
-                let request = portal.bind_shortcuts(&session, &[NewShortcut::new("save-replay", "Save SOCS replay")
-                    .preferred_trigger("CTRL+SHIFT+F10")], None, Default::default()).await?;
-                let bindings = request.response()?;
-                let session_path = serde_json::to_value(&session)?;
-                let binding = bindings.shortcuts().first().context("No replay shortcut was assigned")?;
-                status(binding.trigger_description().to_string());
-                while let Some(signal) = signals.next().await {
-                    if session_path.as_str() == Some(signal.session_handle().as_str()) && signal.shortcut_id() == "save-replay" { save(); }
+                let mut changes = portal.receive_shortcuts_changed().await?;
+                let mut binding = bind_replay_shortcut(&portal, &session).await?;
+                if !existing_component && kde_shortcut_component(&connection).await {
+                    // KDE can connect its activation signals only after the component exists.
+                    session.close().await?;
+                    session = portal.create_session(Default::default()).await?;
+                    binding = bind_replay_shortcut(&portal, &session).await?;
                 }
-                Ok(())
+                let session_path = serde_json::to_value(&session)?;
+                let can_configure = portal.version() >= 2;
+                status(binding, can_configure);
+                loop {
+                    tokio::select! {
+                        signal = signals.next() => {
+                            let signal = signal.context("Shortcut portal disconnected")?;
+                            if session_path.as_str() == Some(signal.session_handle().as_str()) && signal.shortcut_id() == REPLAY_SHORTCUT_ID {
+                                save();
+                            }
+                        }
+                        change = changes.next() => {
+                            let change = change.context("Shortcut portal disconnected")?;
+                            if session_path.as_str() == Some(change.session_handle().as_str()) {
+                                status(replay_binding(change.shortcuts()).unwrap_or_else(|| "Unassigned".into()), can_configure);
+                            }
+                        }
+                        reply = requests.recv() => {
+                            let Some(reply) = reply else { return Ok(()) };
+                            let result = tokio::time::timeout(std::time::Duration::from_secs(2),
+                                portal.configure_shortcuts(&session, None, Default::default())).await
+                                .context("Shortcut portal did not respond")
+                                .and_then(|result| result.context("Could not open desktop shortcut settings"));
+                            let _ = reply.send(result);
+                        }
+                    }
+                }
             })
         };
-        if let Err(error) = run() { status(format!("Shortcut unavailable: {error:#}")); }
+        let result = run();
+        drop(requests);
+        if let Err(error) = result { status(format!("Shortcut unavailable: {error:#}"), false); }
     });
 }
 

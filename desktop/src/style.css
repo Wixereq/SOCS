@@ -81,12 +81,14 @@ progress::-webkit-progress-value { background: var(--primary); border-radius: 10
 .metrics article { border-radius: 17px; border: 1px solid var(--outline-variant); padding: 15px; min-height: 112px; display: grid; gap: 7px; align-content: start; overflow-wrap: anywhere; }
 .metrics article .material-symbols-rounded { color: var(--primary); font-size: 22px; }
 .metrics article > span:not(.material-symbols-rounded), .metrics article small, .form-footer span { color: var(--on-surface-variant); font-size: 13px; }
+.metrics .shortcut-settings { justify-self: start; min-height: 32px; }
 .notice { padding: 12px 14px; margin: 0 0 14px; border-radius: 13px; display: flex; align-items: center; gap: 10px; background: var(--surface-container-high); overflow-wrap: anywhere; }
 .recorder + .notice { margin: 14px 0 0; }
 .notice .material-symbols-rounded { color: var(--primary); }
 .icon-button { border: 0; background: transparent; border-radius: 50%; color: var(--on-surface); padding: 5px; margin-left: auto; display: grid; place-items: center; }
 .panel { border: 1px solid var(--outline-variant); border-radius: 20px; background: var(--surface-container-low); padding: 21px; display: grid; gap: 17px; }
 .panel p, .empty p { color: var(--on-surface-variant); line-height: 1.45; }
+.launcher-panel { margin-top: 16px; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .field { display: grid; gap: 6px; min-width: 0; font-size: 13px; font-weight: 570; color: var(--on-surface-variant); }
 input:not([type="checkbox"]):not([type="range"]) {

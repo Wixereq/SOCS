@@ -14,6 +14,7 @@ type Source = "monitor" | "window";
 type Codec = "h264" | "hevc" | "av1";
 type Choice = { id: string; label: string };
 type Settings = {
+  microphone: boolean;
   source: Source; capture_target: string | null; audio: boolean; codec: Codec;
   encoder: { name: string; adapter: string } | null; max_height: number; fps: number;
   bitrate_mbps: number; replay_seconds: number; replay_mib: number; clips: string;
@@ -24,7 +25,9 @@ type Status = {
   source: Source | null;
   replay_ms: number; replay_bytes: number; encoder: string | null; adapter: string | null;
   frame_path: string | null; shortcut: string; audio: string; message: string | null;
+  can_configure_shortcut: boolean;
   audio_target: string | null; saving: boolean; app_audio_picker: boolean; audio_notice: string | null;
+  microphone: string; microphone_notice: string | null;
 };
 const tabIcons = {
   Dashboard: "dashboard",
@@ -90,6 +93,8 @@ function App() {
   const [clips, setClips] = useState<Clip[]>([]);
   const [selected, setSelected] = useState<Clip>();
   const [refresh, setRefresh] = useState(0);
+  const [launcherInstalled, setLauncherInstalled] = useState<boolean | null>(null);
+  const [launcherBusy, setLauncherBusy] = useState(false);
 
   const update = <K extends keyof Settings>(key: K, value: Settings[K]) => {
     setSettings((current) => current && ({ ...current, [key]: value }));
@@ -133,6 +138,26 @@ function App() {
     }
     if (tab === "Library") void reloadClips();
   }, [tab, activeSettings, refresh, showAppAudioPicker]);
+  useEffect(() => {
+    if (activeSettings !== "Appearance") return;
+    let active = true;
+    void invoke<boolean | null>("launcher_installed").then((value) => {
+      if (active) setLauncherInstalled(value);
+    }).catch((failure) => {
+      if (active) error(failure);
+    });
+    return () => { active = false; };
+  }, [activeSettings]);
+
+  async function changeLauncher() {
+    if (launcherInstalled === null) return;
+    setLauncherBusy(true);
+    setNotice("");
+    try {
+      setLauncherInstalled(await invoke<boolean>("set_launcher_installed", { enabled: !launcherInstalled }));
+    } catch (failure) { error(failure); }
+    finally { setLauncherBusy(false); }
+  }
 
   async function apply() {
     if (!settings) return;
@@ -180,6 +205,7 @@ function App() {
         {notice && <div className="notice" role="status"><Icon name="info" /><span>{notice}</span>
           <button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice("")}><Icon name="close" /></button></div>}
         {status?.audio_notice && <div className="notice" role="status"><Icon name="info" /><span>{status.audio_notice}</span></div>}
+        {status?.microphone_notice && <div className="notice" role="status"><Icon name="info" /><span>{status.microphone_notice}</span></div>}
         {tab === "Dashboard" && <>
           <section className="recorder">
             <div className="recorder-top"><div className="record-icon"><Icon name={recording ? "fiber_manual_record" : "videocam"} /></div>
@@ -203,7 +229,10 @@ function App() {
           <div className="metrics">
             <article><Icon name="desktop_windows" /><h3>Capture</h3><span>{activeSource === "window" ? "Application window" : "Full monitor"}</span></article>
             <article><Icon name="memory" /><h3>Encoder</h3><span>{status?.encoder ?? "Available when recording"}</span>{status?.frame_path && <small>{status.frame_path}</small>}</article>
-            <article><Icon name="keyboard" /><h3>Replay shortcut</h3><span>{status?.shortcut ?? "Engine idle"}</span></article>
+            <article><Icon name="keyboard" /><h3>Replay shortcut</h3><span>{status?.shortcut ?? "Engine idle"}</span>
+              {status?.can_configure_shortcut && <button className="outlined shortcut-settings" disabled={Boolean(busy)}
+                onClick={() => void action("configure_shortcut")}>Customize</button>}
+            </article>
           </div>
         </>}
         {tab === "Settings" && <div className="segments settings-sections" role="group" aria-label="Settings sections">
@@ -232,6 +261,9 @@ function App() {
               <label className="toggle"><input type="checkbox" checked={settings.audio} onChange={(event) => update("audio", event.currentTarget.checked)} />
                 {settings.source === "window" ? "Capture application audio" : "Capture system audio"}</label>
               <p>Current audio status: {status?.audio ?? "off"}</p>
+              <label className="toggle"><input type="checkbox" checked={settings.microphone}
+                onChange={(event) => update("microphone", event.currentTarget.checked)} /> Capture microphone</label>
+              <p>Uses your system’s default input device. Current microphone status: {status?.microphone ?? "off"}</p>
               {showAppAudioPicker && <><div className="folder"><Select label="Application audio stream"
                 disabled={!recording || status?.audio === "off"} value={status?.audio_target ?? ""}
                 onChange={(value) => void call("set_audio_target", value || null).then(refreshStatus).catch(error)}
@@ -273,6 +305,12 @@ function App() {
                 <button type="button" className={settings.dark ? "tonal active" : "outlined"} onClick={() => update("dark", true)}><Icon name="dark_mode" /> Dark</button>
               </div>
               <Row label="Seed color"><input type="color" value={settings.seed_color} onChange={(event) => update("seed_color", event.currentTarget.value)} /></Row>
+            </section>}
+            {activeSettings === "Appearance" && launcherInstalled !== null && <section className="panel launcher-panel">
+              <h2>Application menu shortcut</h2>
+              <div><button type="button" className="outlined" disabled={launcherBusy} onClick={() => void changeLauncher()}>
+                {launcherInstalled ? "Remove from application menu" : "Add to application menu"}
+              </button></div>
             </section>}
             <div className="form-footer">{recording && activeSettings !== "Appearance" && <span>Capture settings apply on the next start.</span>}
               <button className="primary" disabled={!dirty} type="submit"><Icon name="check" /> Apply settings</button></div>

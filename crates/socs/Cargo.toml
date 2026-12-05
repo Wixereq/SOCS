@@ -19,7 +19,7 @@ ashpd = { version = "0.13", default-features = false, features = ["tokio", "scre
 futures-util = "0.3"
 pipewire = { version = "0.10", features = ["v0_3_33"] }
 ffmpeg-next = { version = "9", default-features = false, features = ["filter"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 zbus = "5"
 libc = "0.2"
 

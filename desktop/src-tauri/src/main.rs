@@ -4,6 +4,9 @@ use socs::{ipc::{self, Command}, library, settings::Settings};
 use std::sync::{Mutex, mpsc::{self, Receiver}};
 use tauri::{Manager, State, WindowEvent, ipc::Response, menu::{Menu, MenuItem}, tray::TrayIconBuilder};
 
+#[cfg(target_os = "linux")]
+mod launcher;
+
 #[derive(Default)]
 struct Player(Mutex<Option<(u64, Receiver<Result<Vec<u8>, String>>)>>);
 
@@ -28,7 +31,44 @@ async fn recorder(command: Command) -> Result<serde_json::Value, String> {
 async fn initial_settings() -> Result<Settings, String> { worker(Settings::load).await }
 
 #[tauri::command]
-async fn launch_engine() -> Result<(), String> { worker(ipc::launch).await }
+async fn launch_engine(_app: tauri::AppHandle) -> Result<(), String> {
+    worker(move || {
+        #[cfg(target_os = "linux")]
+        let migration = (|| launcher::migrate(&_app.path().data_dir()?, &std::env::current_exe()?))();
+        ipc::launch()?;
+        #[cfg(target_os = "linux")]
+        migration?;
+        Ok(())
+    }).await
+}
+
+#[tauri::command]
+async fn launcher_installed(app: tauri::AppHandle) -> Result<Option<bool>, String> {
+    #[cfg(target_os = "linux")]
+    return worker(move || Ok(Some(launcher::installed(&app.path().data_dir()?)?))).await;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn set_launcher_installed(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    return worker(move || {
+        let installed = launcher::set_installed(&app.path().data_dir()?, &std::env::current_exe()?, enabled)?;
+        if installed {
+            let _ = ipc::request(Command::RetryShortcut);
+        }
+        Ok(installed)
+    }).await;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, enabled);
+        Err("Application menu shortcuts are available on Linux".into())
+    }
+}
 
 #[tauri::command]
 async fn clips() -> Result<Vec<library::Clip>, String> {
@@ -85,7 +125,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Player::default())
         .invoke_handler(tauri::generate_handler![recorder, initial_settings, launch_engine, clips,
-            thumbnail, play, next_sample, close_player])
+            thumbnail, play, next_sample, close_player, launcher_installed, set_launcher_installed])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open SOCS", true, None::<&str>)?;
             let save = MenuItem::with_id(app, "save", "Save Replay", true, None::<&str>)?;
@@ -135,6 +175,8 @@ mod tests {
     #[test]
     fn default_build_embeds_the_compiled_frontend() {
         let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        #[cfg(target_os = "linux")]
+        assert_eq!(context.config().identifier, socs::LINUX_APP_ID);
         assert!(context.config().build.dev_url.is_none());
         let index = context.assets().get(&"/index.html".into()).expect("embedded index.html");
         let html = std::str::from_utf8(index.as_ref()).expect("UTF-8 index.html");
