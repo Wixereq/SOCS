@@ -46,6 +46,7 @@ export function ClipView({ clip, close }: { clip: Clip; close: () => void }) {
   const [playing, setPlaying] = useState(false);
   const [seek, setSeek] = useState(0);
   const [failure, setFailure] = useState("");
+  const [notice, setNotice] = useState("");
   const seekPending = useRef<number | null>(null);
 
   useEffect(() => {
@@ -64,8 +65,9 @@ export function ClipView({ clip, close }: { clip: Clip; close: () => void }) {
   }, [clip.name]);
 
   useEffect(() => {
-    if (!playing || !clock.current) return;
+    if (!playing) return;
     const audio = clock.current;
+    const now = () => audio ? audio.currentTime : performance.now() / 1000;
     const id = ++playbackId;
     let alive = true;
     let ended = false;
@@ -79,7 +81,7 @@ export function ClipView({ clip, close }: { clip: Clip; close: () => void }) {
     const canvasWidth = canvas.current?.getBoundingClientRect().width || 960;
     const width = Math.min(Math.ceil(canvasWidth * window.devicePixelRatio), 2560);
     async function read() {
-      if (busy || ended || !alive || frames.length >= 5 || audioUntil - audio.currentTime > 0.18) return;
+      if (busy || ended || !alive || frames.length >= 5 || audioUntil - now() > 0.18) return;
       busy = true;
       try {
         for (let n = 0; n < 8 && alive && frames.length < 5; n++) {
@@ -88,10 +90,10 @@ export function ClipView({ clip, close }: { clip: Clip; close: () => void }) {
           if (bytes.byteLength === 1) { ended = true; break; }
           const header = new DataView(bytes);
           const timestamp = header.getUint32(4, true);
-          origin ??= audio.currentTime + 0.10 - seek / 1000;
+          origin ??= now() + 0.10 - seek / 1000;
           if (header.getUint32(0, true) === 1) {
             frames.push(picture(bytes));
-          } else {
+          } else if (audio) {
             const pcm = new Float32Array(bytes, 16);
             const buffer = audio.createBuffer(2, pcm.length / 2, header.getUint32(8, true));
             const left = buffer.getChannelData(0);
@@ -118,7 +120,7 @@ export function ClipView({ clip, close }: { clip: Clip; close: () => void }) {
     function tick() {
       if (!alive) return;
       if (origin !== undefined) {
-        const at = Math.max(seek, (audio.currentTime - origin) * 1000);
+        const at = Math.max(seek, (now() - origin) * 1000);
         let frame: Frame | undefined;
         while (frames[0] && frames[0].at <= at) frame = frames.shift();
         if (frame) draw(canvas.current, frame);
@@ -149,15 +151,31 @@ export function ClipView({ clip, close }: { clip: Clip; close: () => void }) {
     };
   }, [clip.name, clip.duration_ms, seek, playing]);
 
+  async function startAudio(): Promise<AudioContext | null> {
+    if (clock.current?.state === "running") return clock.current;
+    try {
+      const context = clock.current ?? new AudioContext();
+      clock.current = context;
+      // WebKitGTK can leave resume() pending forever when GStreamer has no usable audio sink.
+      await Promise.race([context.resume(), new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("timed out opening the audio device")), 2000))]);
+      if (context.state !== "running") throw new Error(`audio device is ${context.state}`);
+      setNotice("");
+      return context;
+    } catch (error) {
+      void clock.current?.close().catch(() => {});
+      clock.current = null;
+      setNotice(`Audio output is unavailable (${error instanceof Error ? error.message : String(error)}); playing without sound.`);
+      return null;
+    }
+  }
+
   async function toggle() {
     if (playing) { setPlaying(false); return; }
-    clock.current ??= new AudioContext();
-    try {
-      await clock.current.resume();
-      setFailure("");
-      setSeek(Math.floor(playhead.current >= clip.duration_ms ? 0 : playhead.current));
-      setPlaying(true);
-    } catch (error) { setFailure(String(error)); }
+    setFailure("");
+    await startAudio();
+    setSeek(Math.floor(playhead.current >= clip.duration_ms ? 0 : playhead.current));
+    setPlaying(true);
   }
   function finishSeek(event: PointerEvent<HTMLInputElement>) {
     const target = Number(event.currentTarget.value);
@@ -170,6 +188,7 @@ export function ClipView({ clip, close }: { clip: Clip; close: () => void }) {
     <div className="player-title"><button className="outlined" onClick={close}>Back to clips</button><h2>{clip.name}</h2></div>
     <canvas ref={canvas} className="playback" aria-label="Clip playback" />
     {failure && <p className="error" role="status">{failure}</p>}
+    {notice && !failure && <p role="status">{notice}</p>}
     <div className="player-controls">
       <button className="primary" onClick={() => void toggle()}>{playing ? "Pause" : "Play"}</button>
       <input type="range" min={0} max={Math.max(1, clip.duration_ms)} step={10} value={position} aria-label="Clip position"

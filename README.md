@@ -4,14 +4,14 @@ Simple Open Clipping Software is a local replay recorder. It keeps recent screen
 
 ## Build on Linux
 
-The Linux build was verified on Arch Linux with Rust 1.100.1, Node.js 26, and FFmpeg 9.1. You need a recent Rust toolchain, Node.js with npm, a C toolchain, Clang/libclang, and pkg-config. Install FFmpeg development libraries with libx264 enabled, plus the development packages for PipeWire, GTK 3, WebKitGTK 4.1, and a system tray library. [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
+The Linux build was verified on Arch Linux with Rust 1.100.1, Node.js 26, and FFmpeg 9.1. You need a recent Rust toolchain, Node.js with npm, a C toolchain, Clang/libclang, and pkg-config. Install FFmpeg development libraries with libx264 enabled, plus the development packages for PipeWire, GTK 3, WebKitGTK 4.1, and a system tray library. Clip playback in the library also needs the GStreamer good plugins (`autoaudiosink`), which WebKitGTK uses for audio output. [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
 
 On an up-to-date Arch Linux system, install the dependencies with:
 
 ```sh
 sudo pacman -S --needed base-devel git rust nodejs npm clang pkgconf ffmpeg \
   pipewire wireplumber gtk3 webkit2gtk-4.1 libayatana-appindicator \
-  xdg-desktop-portal xdg-desktop-portal-kde
+  xdg-desktop-portal xdg-desktop-portal-kde gst-plugins-good
 ```
 
 PipeWire, WirePlumber, and the KDE desktop portal must be running in your graphical session for live KDE Wayland capture. Use the portal backend for your desktop if you run a different compositor.
