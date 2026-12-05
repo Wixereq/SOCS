@@ -13,7 +13,7 @@ use windows::Win32::{
 use windows_capture::{
     capture::{Context, GraphicsCaptureApiHandler},
     frame::Frame,
-    graphics_capture_api::InternalCaptureControl,
+    graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl},
     monitor::Monitor,
     settings::{ColorFormat, DirtyRegionSettings, DrawBorderSettings, CursorCaptureSettings,
         GraphicsCaptureItemType, MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings as CaptureSettings},
@@ -63,7 +63,12 @@ type CaptureFlags = (Instant, u32, SyncSender<Pixels>);
 fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     source: T, flags: CaptureFlags, stop: &AtomicBool,
 ) -> Result<()> {
-    let settings = CaptureSettings::new(source, CursorCaptureSettings::Default, DrawBorderSettings::Default,
+    // The border checks are WinRT calls, which fail on a thread without a COM apartment.
+    struct Com(bool);
+    impl Drop for Com { fn drop(&mut self) { if self.0 { unsafe { wasapi::deinitialize(); } } } }
+    let _com = Com(wasapi::initialize_mta().is_ok());
+    let border = if borderless_capture() { DrawBorderSettings::WithoutBorder } else { DrawBorderSettings::Default };
+    let settings = CaptureSettings::new(source, CursorCaptureSettings::Default, border,
         SecondaryWindowSettings::Default, MinimumUpdateIntervalSettings::Default, DirtyRegionSettings::Default,
         ColorFormat::Bgra8, flags);
     let control = Capture::start_free_threaded(settings).map_err(|error| anyhow::anyhow!("{error:?}"))?;
@@ -72,6 +77,20 @@ fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     }
     if control.is_finished() { control.wait() } else { control.stop() }
         .map_err(|error| anyhow::anyhow!("{error:?}"))
+}
+
+/// Whether the yellow capture border can be turned off: Windows 10 build 20348+ and Windows 11.
+/// Older systems reject any non-default border setting, so they keep the border.
+fn borderless_capture() -> bool {
+    use windows::{Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind},
+        Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus};
+    if !GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) { return false; }
+    // Windows 11 ignores IsBorderRequired = false until borderless access is granted; desktop apps
+    // that are not packaged get it without a prompt. Windows 10 has the setting but not this API.
+    match GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).and_then(|request| request.join()) {
+        Ok(status) => status == AppCapabilityAccessStatus::Allowed,
+        Err(_) => true,
+    }
 }
 
 struct Capture {
