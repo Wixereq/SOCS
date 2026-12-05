@@ -37,6 +37,8 @@ pub struct Settings {
     pub source: Source,
     pub capture_target: Option<String>,
     pub audio: bool,
+    /// Record all desktop audio during window capture instead of only that application.
+    pub desktop_audio: bool,
     pub microphone: bool,
     pub codec: Codec,
     pub encoder: Option<EncoderChoice>,
@@ -58,7 +60,7 @@ impl Default for Settings {
             .map(|dirs| dirs.video_dir().unwrap_or_else(|| dirs.home_dir()).join("SOCS"))
             .unwrap_or_else(|| std::env::temp_dir().join("SOCS"));
         Self {
-            source: Source::Monitor, capture_target: None, audio: true, microphone: false, codec: Codec::H264,
+            source: Source::Monitor, capture_target: None, audio: true, desktop_audio: false, microphone: false, codec: Codec::H264,
             encoder: None, max_height: 1080, fps: 60, bitrate_mbps: 12, replay_seconds: 30,
             replay_mib: 256, clips, dark: true, seed_color: "#b3a5ff".into(),
             shortcut: crate::hotkey::DEFAULT_SHORTCUT.into(),
@@ -67,6 +69,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Where playback audio comes from: the whole desktop for monitors, or when desktop audio is on.
+    pub fn playback_source(&self) -> Source {
+        if self.desktop_audio { Source::Monitor } else { self.source }
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!((144..=4320).contains(&self.max_height), "Height must be between 144 and 4320");
         ensure!((1..=144).contains(&self.fps), "Frame rate must be between 1 and 144");
@@ -119,4 +126,20 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     temporary.as_file().sync_all()?;
     temporary.persist(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_audio_takes_playback_from_the_whole_desktop() {
+        let mut settings = Settings { source: Source::Window, ..Settings::default() };
+        assert_eq!(settings.playback_source(), Source::Window);
+        settings.desktop_audio = true;
+        assert_eq!(settings.playback_source(), Source::Monitor);
+        settings.source = Source::Monitor;
+        settings.desktop_audio = false;
+        assert_eq!(settings.playback_source(), Source::Monitor);
+    }
 }

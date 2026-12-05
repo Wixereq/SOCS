@@ -17,7 +17,7 @@ type Codec = "h264" | "hevc" | "av1";
 type Choice = { id: string; label: string };
 type Settings = {
   microphone: boolean;
-  source: Source; capture_target: string | null; audio: boolean; codec: Codec;
+  source: Source; capture_target: string | null; audio: boolean; desktop_audio: boolean; codec: Codec;
   encoder: { name: string; adapter: string } | null; max_height: number; fps: number;
   bitrate_mbps: number; replay_seconds: number; replay_mib: number; clips: string;
   dark: boolean; seed_color: string;
@@ -28,7 +28,7 @@ type Status = {
   replay_ms: number; replay_bytes: number; encoder: string | null; adapter: string | null;
   frame_path: string | null; shortcut: string; audio: string; message: string | null;
   can_configure_shortcut: boolean; can_change_shortcut: boolean;
-  audio_target: string | null; saving: boolean; app_audio_picker: boolean; audio_notice: string | null;
+  audio_target: string | null; saving: boolean; app_audio_picker: boolean; desktop_audio: boolean; audio_notice: string | null;
   microphone: string; microphone_notice: string | null;
 };
 const tabIcons = {
@@ -106,7 +106,8 @@ function App() {
   const refreshStatus = () => call<Status>("status").then(setStatus).catch(() => setStatus(undefined));
   const reloadClips = () => invoke<Clip[]>("clips").then(setClips).catch(error);
   const activeSource = status?.state === "recording" ? status.source : settings?.source;
-  const showAppAudioPicker = status?.app_audio_picker && activeSource === "window";
+  const desktopAudio = status?.state === "recording" ? status.desktop_audio : settings?.desktop_audio;
+  const showAppAudioPicker = status?.app_audio_picker && activeSource === "window" && !desktopAudio;
   const activeSettings = tab === "Settings" ? settingsSection : null;
 
   useEffect(() => {
@@ -270,7 +271,10 @@ function App() {
             {activeSettings === "Audio" && <section className="panel">
               <h2>Audio capture</h2>
               <label className="toggle"><input type="checkbox" checked={settings.audio} onChange={(event) => update("audio", event.currentTarget.checked)} />
-                {settings.source === "window" ? "Capture application audio" : "Capture system audio"}</label>
+                {settings.source === "window" && !settings.desktop_audio ? "Capture application audio" : "Capture system audio"}</label>
+              {settings.source === "window" && <label className="toggle"><input type="checkbox" checked={settings.desktop_audio}
+                disabled={!settings.audio} onChange={(event) => update("desktop_audio", event.currentTarget.checked)} />
+                Record all desktop audio, not only the captured window</label>}
               <p>Current audio status: {status?.audio ?? "off"}</p>
               <label className="toggle"><input type="checkbox" checked={settings.microphone}
                 onChange={(event) => update("microphone", event.currentTarget.checked)} /> Capture microphone</label>

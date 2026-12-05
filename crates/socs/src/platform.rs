@@ -355,7 +355,7 @@ pub(crate) fn audio(settings: &Settings, input: AudioInput, target: Option<Strin
     };
     let target = if input == AudioInput::Microphone {
         None
-    } else if settings.source == Source::Monitor {
+    } else if settings.playback_source() == Source::Monitor {
         properties.insert("stream.capture.sink", "true");
         None
     } else {

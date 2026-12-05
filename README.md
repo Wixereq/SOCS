@@ -6,7 +6,7 @@ Simple Open Clipping Software is a local replay recorder for Linux and Windows. 
 
 - **Replay buffer:** recording stays in memory, limited by duration (2–900 seconds) and a memory budget. Press the replay shortcut to save the last part as an MP4.
 - **Capture:** a full monitor or a single application window.
-- **Audio:** system or application audio, plus your default microphone, mixed into one track.
+- **Audio:** system or application audio, plus your default microphone, mixed into one track. Window recordings can take all desktop audio instead of only that application.
 - **Hardware encoding:** H.264, HEVC and AV1 through NVENC, AMF, Quick Sync or VA-API, depending on the GPU. The encoder list shows only the combinations that pass a probe on your machine. libx264 on the CPU is the fallback.
 - **Clip library:** browse saved clips with thumbnails and play them back in the app.
 - **Material 3 interface:** light and dark themes generated from a seed color you choose.
@@ -105,7 +105,7 @@ Start recording from the dashboard or with `socs start`. The replay shortcut sav
 - **Replay shortcut on Linux:** SOCS suggests `Ctrl+Shift+F10` to the desktop portal. Once the desktop registers it, **Dashboard → Replay shortcut → Customize** opens its system settings entry, where the portal supports it.
 - **Replay shortcut on Windows:** the default is `Ctrl+Shift+F10`. Use **Dashboard → Replay shortcut → Change** and press a new combination. It needs Ctrl or Alt, unless it's a function key, Pause or Scroll Lock.
 - **Settings → Quality:** codec, encoder and GPU, resolution, frame rate, bitrate and replay limits.
-- **Settings → Audio:** system or application audio, and **Capture microphone**. When capturing a window, Windows records that application's audio automatically; on Linux, pick the application's audio stream from a list once the capture is running.
+- **Settings → Audio:** system or application audio, and **Capture microphone**. For window recordings, **Record all desktop audio** captures everything you hear instead of only that application. When capturing a window, Windows records that application's audio automatically; on Linux, pick the application's audio stream from a list once the capture is running.
 - **Settings → Appearance:** light or dark theme and the seed color. On Linux, you can also add SOCS to the application menu from here.
 
 Capture settings apply the next time recording starts. Use **Quit SOCS** from the tray icon to stop both the app and the recording engine, for example before running a new build.

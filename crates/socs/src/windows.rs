@@ -151,7 +151,7 @@ pub(crate) fn audio(settings: &Settings, input: AudioInput, _: Option<String>, s
     impl Drop for Com { fn drop(&mut self) { unsafe { wasapi::deinitialize(); } } }
     wasapi::initialize_mta().ok()?;
     let _com = Com;
-    let mut client = match (input, settings.source) {
+    let mut client = match (input, settings.playback_source()) {
         (AudioInput::Microphone, _) => DeviceEnumerator::new()?.get_default_device(Direction::Capture)?.get_iaudioclient()?,
         (AudioInput::Playback, Source::Window) => AudioClient::new_application_loopback_client(selected_window(settings)?.process_id()?, true)?,
         (AudioInput::Playback, Source::Monitor) => DeviceEnumerator::new()?.get_default_device(Direction::Render)?.get_iaudioclient()?,

@@ -23,6 +23,8 @@ pub struct Status {
     pub audio_notice: Option<String>,
     pub microphone_notice: Option<String>,
     pub app_audio_picker: bool,
+    /// The running window recording takes all desktop audio, so no application stream is picked.
+    pub desktop_audio: bool,
     pub audio_target: Option<String>,
     pub saving: bool,
 }
@@ -54,7 +56,7 @@ impl Engine {
                 frame_path: None, shortcut: "Registering…".into(), can_configure_shortcut: false,
                 can_change_shortcut: cfg!(target_os = "windows"), audio: "off", message: None,
                 audio_notice: None, microphone: "off", microphone_notice: None,
-                app_audio_picker: cfg!(target_os = "linux"),
+                app_audio_picker: cfg!(target_os = "linux"), desktop_audio: false,
                 audio_target: None, saving: false,
             },
             settings: Settings::load()?, ring: None, capture_stop: None,
@@ -104,6 +106,7 @@ impl Engine {
         state.status.encoder = None;
         state.status.adapter = None;
         state.status.audio_target = None;
+        state.status.desktop_audio = settings.desktop_audio;
         state.status.audio = if settings.audio { "connecting" } else { "off" };
         state.status.microphone = if settings.microphone { "connecting" } else { "off" };
         state.status.frame_path = None;
@@ -244,7 +247,7 @@ impl Engine {
         }
         let mut state = self.0.lock().unwrap();
         ensure!(state.status.app_audio_picker && state.status.state == "recording"
-            && state.status.source == Some(Source::Window) && state.status.audio != "off",
+            && state.status.source == Some(Source::Window) && !state.status.desktop_audio && state.status.audio != "off",
             "Start window recording before selecting application audio");
         state.status.audio_target = target;
         Ok(())
@@ -349,7 +352,7 @@ impl Engine {
             }
             if settings.audio {
                 let target = self.0.lock().unwrap().status.audio_target.clone();
-                let desired = if settings.source == Source::Monitor || cfg!(target_os = "windows") { Some(None) }
+                let desired = if settings.playback_source() == Source::Monitor || cfg!(target_os = "windows") { Some(None) }
                     else { target.map(Some) };
                 if desired != previous_target {
                     audio_capture = desired.clone().map(|target| AudioCapture::start(settings.clone(), AudioInput::Playback, target, epoch));
@@ -360,14 +363,14 @@ impl Engine {
                     state.status.audio_notice = None;
                 }
                 if audio_capture.is_none() && !audio_warning {
-                    self.audio_unavailable(AudioInput::Playback, settings.source, "Select the captured application's audio stream.");
+                    self.audio_unavailable(AudioInput::Playback, settings.playback_source(), "Select the captured application's audio stream.");
                     audio_warning = true;
                 }
             }
             for (input, capture) in [(AudioInput::Playback, &mut audio_capture), (AudioInput::Microphone, &mut microphone_capture)] {
                 let Some(worker) = capture.as_ref() else { continue };
                 if let Ok(Err(error)) = worker.result.try_recv() {
-                    self.audio_unavailable(input, settings.source, &format!("{error:#}"));
+                    self.audio_unavailable(input, settings.playback_source(), &format!("{error:#}"));
                     audio_warning |= input == AudioInput::Playback;
                     *capture = None;
                     continue;
