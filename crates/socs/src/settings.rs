@@ -48,6 +48,8 @@ pub struct Settings {
     pub clips: PathBuf,
     pub dark: bool,
     pub seed_color: String,
+    /// Replay shortcut on Windows; Linux binds it through the desktop portal.
+    pub shortcut: String,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             source: Source::Monitor, capture_target: None, audio: true, microphone: false, codec: Codec::H264,
             encoder: None, max_height: 1080, fps: 60, bitrate_mbps: 12, replay_seconds: 30,
             replay_mib: 256, clips, dark: true, seed_color: "#b3a5ff".into(),
+            shortcut: crate::hotkey::DEFAULT_SHORTCUT.into(),
         }
     }
 }
@@ -75,6 +78,7 @@ impl Settings {
             && self.seed_color.len() == 7
             && self.seed_color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit),
             "Seed color must be a six-digit hex color");
+        crate::hotkey::parse(&self.shortcut)?;
         Ok(())
     }
 

@@ -1,14 +1,14 @@
-use crate::{Choice, audio_mix::AudioInput, media::{AUDIO_RATE, Candidate, Pixels, Sound}, settings::{Codec, Settings, Source}};
+use crate::{Choice, audio_mix::AudioInput, hotkey::Hotkey, media::{AUDIO_RATE, Candidate, Pixels, Sound}, settings::{Codec, Settings, Source}};
 use anyhow::{Context as _, Result, ensure};
 use ffmpeg_next::format::Pixel;
-use std::{sync::{atomic::{AtomicBool, Ordering}, mpsc::SyncSender}, thread, time::{Duration, Instant}};
+use std::{sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, SyncSender}}, thread, time::{Duration, Instant}};
 use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
+    Foundation::{CloseHandle, HANDLE, HLOCAL, LPARAM, LocalFree, WPARAM},
     Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1},
     Security::{Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
-    System::{RemoteDesktop::ProcessIdToSessionId, Threading::{GetCurrentProcess, OpenProcessToken}},
-    UI::{Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F10},
-        WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY}},
+    System::{RemoteDesktop::ProcessIdToSessionId, Threading::{GetCurrentProcess, GetCurrentThreadId, OpenProcessToken}},
+    UI::{Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
+        WindowsAndMessaging::{GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_HOTKEY}},
 };
 use windows_capture::{
     capture::{Context, GraphicsCaptureApiHandler},
@@ -183,20 +183,65 @@ pub(crate) fn audio(settings: &Settings, input: AudioInput, _: Option<String>, s
     Ok(())
 }
 
-pub(crate) fn shortcut(mut save: impl FnMut() + Send + 'static, mut status: impl FnMut(String) + Send + 'static) {
-    thread::spawn(move || {
-        unsafe {
-            if let Err(error) = RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, u32::from(VK_F10.0)) {
-                status(format!("Shortcut unavailable: {error}"));
-                return;
-            }
-            status("Ctrl+Shift+F10".into());
-            let mut message = MSG::default();
-            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-                if message.message == WM_HOTKEY { save(); }
+type HotkeyChange = (Hotkey, mpsc::Sender<Result<()>>);
+const WM_CHANGE_HOTKEY: u32 = WM_APP + 1;
+
+/// Changes the replay hotkey on the thread that registered it, which Win32 requires.
+#[derive(Clone)]
+pub(crate) struct HotkeyControl {
+    thread: u32,
+    changes: mpsc::Sender<HotkeyChange>,
+}
+
+impl HotkeyControl {
+    pub(crate) fn change(&self, hotkey: Hotkey) -> Result<()> {
+        let (reply, result) = mpsc::channel();
+        self.changes.send((hotkey, reply)).ok().context("The replay shortcut thread has stopped")?;
+        unsafe { PostThreadMessageW(self.thread, WM_CHANGE_HOTKEY, WPARAM(0), LPARAM(0)) }
+            .context("The replay shortcut thread has stopped")?;
+        result.recv_timeout(Duration::from_secs(3)).context("The replay shortcut did not respond")?
+    }
+}
+
+fn register(hotkey: Hotkey) -> Result<()> {
+    unsafe { RegisterHotKey(None, 1, HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT, hotkey.key) }
+        .with_context(|| format!("{} is already used by another application", crate::hotkey::format(hotkey)))
+}
+
+pub(crate) fn shortcut(initial: Hotkey, mut save: impl FnMut() + Send + 'static,
+                       mut status: impl FnMut(String) + Send + 'static) -> HotkeyControl {
+    let (changes, requests) = mpsc::channel::<HotkeyChange>();
+    let (started, thread_id) = mpsc::channel();
+    thread::spawn(move || unsafe {
+        // Create this thread's message queue before anyone posts to it.
+        let mut message = MSG::default();
+        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        let _ = started.send(GetCurrentThreadId());
+        let mut current = match register(initial) {
+            Ok(()) => { status(crate::hotkey::format(initial)); Some(initial) }
+            Err(error) => { status(format!("Shortcut unavailable: {error:#}")); None }
+        };
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            match message.message {
+                WM_HOTKEY => save(),
+                WM_CHANGE_HOTKEY => while let Ok((hotkey, reply)) = requests.try_recv() {
+                    if current == Some(hotkey) { let _ = reply.send(Ok(())); continue; }
+                    if current.is_some() { let _ = UnregisterHotKey(None, 1); }
+                    let result = register(hotkey);
+                    if result.is_ok() {
+                        current = Some(hotkey);
+                        status(crate::hotkey::format(hotkey));
+                    } else if let Some(previous) = current && register(previous).is_err() {
+                        current = None;
+                        status("Shortcut unavailable".into());
+                    }
+                    let _ = reply.send(result);
+                },
+                _ => {}
             }
         }
     });
+    HotkeyControl { thread: thread_id.recv().unwrap_or(0), changes }
 }
 
 pub(crate) fn notify(message: &str) {

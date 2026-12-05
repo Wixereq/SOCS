@@ -1,5 +1,6 @@
 mod audio_mix;
 pub mod engine;
+pub mod hotkey;
 pub mod ipc;
 pub mod library;
 mod media;

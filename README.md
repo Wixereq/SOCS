@@ -48,7 +48,7 @@ cargo build --locked -p socs -p socs-desktop
 
 ## Run and test
 
-Start recording explicitly from the dashboard or with `socs start`. On KDE, SOCS suggests `Ctrl+Shift+F10` for saving a replay. After KDE registers the action, use **Dashboard → Replay shortcut → Customize** to open its System Settings entry when supported by the desktop portal. Under **Settings → Quality**, the encoder list shows the combinations that passed a runtime probe for the selected codec.
+Start recording explicitly from the dashboard or with `socs start`. On KDE, SOCS suggests `Ctrl+Shift+F10` for saving a replay. After KDE registers the action, use **Dashboard → Replay shortcut → Customize** to open its System Settings entry when supported by the desktop portal. On Windows the default is also `Ctrl+Shift+F10`; use **Dashboard → Replay shortcut → Change** and press a new combination with Ctrl or Alt, or a function key. Under **Settings → Quality**, the encoder list shows the combinations that passed a runtime probe for the selected codec.
 
 ```sh
 ./target/debug/socs status

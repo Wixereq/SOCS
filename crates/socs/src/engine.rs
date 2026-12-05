@@ -15,6 +15,8 @@ pub struct Status {
     pub frame_path: Option<&'static str>,
     pub shortcut: String,
     pub can_configure_shortcut: bool,
+    /// The shortcut can be changed with `set_shortcut` (Windows).
+    pub can_change_shortcut: bool,
     pub audio: &'static str,
     pub microphone: &'static str,
     pub message: Option<String>,
@@ -35,6 +37,8 @@ struct State {
     quitting: bool,
     #[cfg(target_os = "linux")]
     shortcut_requests: Option<tokio::sync::mpsc::Sender<mpsc::Sender<Result<()>>>>,
+    #[cfg(target_os = "windows")]
+    hotkey: Option<crate::platform::HotkeyControl>,
 }
 
 #[derive(Clone)]
@@ -48,7 +52,7 @@ impl Engine {
             status: Status {
                 state: "idle", source: None, replay_ms: 0, replay_bytes: 0, encoder: None, adapter: None,
                 frame_path: None, shortcut: "Registering…".into(), can_configure_shortcut: false,
-                audio: "off", message: None,
+                can_change_shortcut: cfg!(target_os = "windows"), audio: "off", message: None,
                 audio_notice: None, microphone: "off", microphone_notice: None,
                 app_audio_picker: cfg!(target_os = "linux"),
                 audio_target: None, saving: false,
@@ -57,13 +61,17 @@ impl Engine {
             cancel_export: Default::default(), memory: Default::default(), quitting: false,
             #[cfg(target_os = "linux")]
             shortcut_requests: None,
+            #[cfg(target_os = "windows")]
+            hotkey: None,
         }))))
     }
 
     pub fn settings(&self) -> Settings { self.0.lock().unwrap().settings.clone() }
 
-    pub fn update_settings(&self, settings: Settings) -> Result<()> {
+    pub fn update_settings(&self, mut settings: Settings) -> Result<()> {
         let mut state = self.0.lock().unwrap();
+        // The shortcut changes only through set_shortcut, so a stale copy cannot undo it.
+        settings.shortcut = state.settings.shortcut.clone();
         settings.store()?;
         state.settings = settings;
         Ok(())
@@ -185,7 +193,37 @@ impl Engine {
             }, receiver);
         }
         #[cfg(target_os = "windows")]
-        crate::platform::shortcut(save, move |shortcut| status_engine.0.lock().unwrap().status.shortcut = shortcut);
+        {
+            let mut state = self.0.lock().unwrap();
+            if state.hotkey.is_some() { return; }
+            let hotkey = crate::hotkey::parse(&state.settings.shortcut)
+                .unwrap_or_else(|_| crate::hotkey::parse(crate::hotkey::DEFAULT_SHORTCUT).unwrap());
+            state.hotkey = Some(crate::platform::shortcut(hotkey, save,
+                move |shortcut| status_engine.0.lock().unwrap().status.shortcut = shortcut));
+        }
+    }
+
+    /// Registers a new replay shortcut and saves it. Returns its canonical text.
+    pub fn set_shortcut(&self, text: &str) -> Result<String> {
+        let hotkey = crate::hotkey::parse(text)?;
+        let canonical = crate::hotkey::format(hotkey);
+        #[cfg(target_os = "windows")]
+        {
+            let control = self.0.lock().unwrap().hotkey.clone().context("The replay shortcut is not running")?;
+            control.change(hotkey)?;
+            let mut state = self.0.lock().unwrap();
+            let mut settings = state.settings.clone();
+            settings.shortcut = canonical.clone();
+            settings.store()?;
+            state.settings = settings;
+            state.status.shortcut = canonical.clone();
+            Ok(canonical)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = canonical;
+            bail!("Change the replay shortcut in your desktop's shortcut settings")
+        }
     }
 
     #[cfg(target_os = "linux")]

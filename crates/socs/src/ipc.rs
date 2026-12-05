@@ -23,6 +23,7 @@ pub enum Command {
     SetAudioTarget(Option<String>),
     Encoders(Codec),
     ConfigureShortcut,
+    SetShortcut(String),
     RetryShortcut,
 }
 
@@ -194,6 +195,7 @@ fn handle(engine: &Engine, command: Command) -> Result<Value> {
             #[cfg(target_os = "linux")]
             Value::Null
         }
+        Command::SetShortcut(shortcut) => json!(engine.set_shortcut(&shortcut)?),
         Command::RetryShortcut => {
             #[cfg(target_os = "linux")]
             engine.enable_shortcut();

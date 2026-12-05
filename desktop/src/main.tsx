@@ -9,6 +9,7 @@ import { glyphs } from "./assets/icons";
 import { ClipView, Thumbnail, type Clip } from "./player";
 import { Select } from "./select";
 import { ColorPicker } from "./color";
+import { ShortcutRecorder } from "./shortcut";
 import "./style.css";
 
 type Source = "monitor" | "window";
@@ -26,7 +27,7 @@ type Status = {
   source: Source | null;
   replay_ms: number; replay_bytes: number; encoder: string | null; adapter: string | null;
   frame_path: string | null; shortcut: string; audio: string; message: string | null;
-  can_configure_shortcut: boolean;
+  can_configure_shortcut: boolean; can_change_shortcut: boolean;
   audio_target: string | null; saving: boolean; app_audio_picker: boolean; audio_notice: string | null;
   microphone: string; microphone_notice: string | null;
 };
@@ -165,6 +166,14 @@ function App() {
     await call("update_settings", settings);
     setDirty(false);
   }
+  async function changeShortcut(shortcut: string) {
+    setNotice("");
+    try {
+      await call<string>("set_shortcut", shortcut);
+      await refreshStatus();
+    } catch (failure) { error(failure); }
+  }
+
   async function action(command: string) {
     setBusy(command);
     setNotice("");
@@ -233,6 +242,7 @@ function App() {
             <article><Icon name="keyboard" /><h3>Replay shortcut</h3><span>{status?.shortcut ?? "Engine idle"}</span>
               {status?.can_configure_shortcut && <button className="outlined shortcut-settings" disabled={Boolean(busy)}
                 onClick={() => void action("configure_shortcut")}>Customize</button>}
+              {status?.can_change_shortcut && <ShortcutRecorder disabled={Boolean(busy)} record={changeShortcut} />}
             </article>
           </div>
         </>}
