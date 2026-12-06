@@ -1,0 +1,24 @@
+{
+  "build": { "beforeBuildCommand": "" },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "externalBin": ["binaries/socs"],
+    "resources": { "bundle/ffmpeg/*": "" },
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "category": "Video",
+    "shortDescription": "Local replay recorder",
+    "longDescription": "Keeps recent screen and audio capture in memory and saves replays as MP4 clips.",
+    "homepage": "https://github.com/Wixereq/SOCS",
+    "license": "GPL-3.0-only",
+    "licenseFile": "../../LICENSE",
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "bundle/installer-hooks.nsh"
+      }
+    }
+  }
+}

@@ -96,7 +96,26 @@ The FFmpeg DLLs must be on `Path` or next to the executables whenever SOCS runs,
 - Build the frontend before compiling the desktop app. Cargo embeds the compiled frontend into `socs-desktop`, so it needs no Vite server, but it must be rebuilt after frontend changes.
 - The desktop app starts the `socs` recording engine from the same folder. Keep both executables together if you move them.
 - For an optimized build, add `--release` to the Cargo command. Both executables then go in `target/release/`.
-- There is no installer yet.
+
+## Packaging
+
+The package scripts build release binaries, add the `socs` engine to the package, and bundle the libraries SOCS needs.
+
+**Linux AppImage:** install `patchelf` as well as the build dependencies (`sudo pacman -S --needed patchelf` on Arch), then run:
+
+```sh
+./scripts/package-linux.sh
+```
+
+The AppImage is written to `target/release/bundle/appimage/`. It includes FFmpeg, WebKitGTK and the GStreamer plugins for clip playback, and uses the system's PipeWire. It needs a glibc at least as new as the build machine's, so build on the oldest distribution you want to support.
+
+**Windows installer:** with the Windows build dependencies installed and `FFMPEG_DIR` and `LIBCLANG_PATH` set as above, run in PowerShell:
+
+```powershell
+.\scripts\package-windows.ps1
+```
+
+The installer is written to `target\release\bundle\nsis\`. It installs SOCS for the current user without administrator rights, includes the FFmpeg DLLs, installs WebView2 if it is missing, and stops a running recording engine before updating or uninstalling.
 
 ## Usage
 

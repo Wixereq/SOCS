@@ -32,6 +32,15 @@ pub fn installed(data: &Path) -> Result<bool> {
     Ok(managed_entry(&data.join(DESKTOP_FILE))? == Some(true))
 }
 
+/// The program a menu launcher should start. Inside an AppImage the running executable lives
+/// in a temporary mount, so point at the AppImage file itself instead.
+pub fn executable() -> Result<std::path::PathBuf> {
+    match std::env::var_os("APPIMAGE") {
+        Some(appimage) if Path::new(&appimage).is_absolute() => Ok(appimage.into()),
+        _ => Ok(std::env::current_exe()?),
+    }
+}
+
 pub fn migrate(data: &Path, executable: &Path) -> Result<()> {
     let old_entry = data.join(OLD_DESKTOP_FILE);
     if managed_entry(&old_entry)? == Some(true) && set_installed(data, executable, true)? {

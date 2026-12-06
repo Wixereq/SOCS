@@ -34,7 +34,7 @@ async fn initial_settings() -> Result<Settings, String> { worker(Settings::load)
 async fn launch_engine(_app: tauri::AppHandle) -> Result<(), String> {
     worker(move || {
         #[cfg(target_os = "linux")]
-        let migration = (|| launcher::migrate(&_app.path().data_dir()?, &std::env::current_exe()?))();
+        let migration = (|| launcher::migrate(&_app.path().data_dir()?, &launcher::executable()?))();
         ipc::launch()?;
         #[cfg(target_os = "linux")]
         migration?;
@@ -57,7 +57,7 @@ async fn launcher_installed(app: tauri::AppHandle) -> Result<Option<bool>, Strin
 async fn set_launcher_installed(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
     #[cfg(target_os = "linux")]
     return worker(move || {
-        let installed = launcher::set_installed(&app.path().data_dir()?, &std::env::current_exe()?, enabled)?;
+        let installed = launcher::set_installed(&app.path().data_dir()?, &launcher::executable()?, enabled)?;
         if installed {
             let _ = ipc::request(Command::RetryShortcut);
         }
