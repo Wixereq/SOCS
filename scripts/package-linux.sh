@@ -5,6 +5,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 triple=$(rustc -vV | sed -n 's/^host: //p')
+# Resolve and bundle distribution libraries rather than vendor SDK copies that may come first in
+# the library path (for example CUDA's libOpenCL in /opt/cuda).
+export LD_LIBRARY_PATH="/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 echo "==> Building the frontend"
 if command -v npm >/dev/null; then
