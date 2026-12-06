@@ -131,4 +131,8 @@ npm --prefix desktop run desktop:dev    # desktop app with Vite hot reload
 
 ## License
 
-[GNU General Public License v3.0](LICENSE).
+Copyright © 2026 Wixereq and contributors.
+
+SOCS is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License, version 3](LICENSE). It comes with no warranty.
+
+Bundled fonts keep their own licenses: Roboto under the [SIL Open Font License 1.1](desktop/src/assets/ROBOTO-LICENSE) and Material Symbols under the [Apache License 2.0](desktop/src/assets/MATERIAL-SYMBOLS-LICENSE).
