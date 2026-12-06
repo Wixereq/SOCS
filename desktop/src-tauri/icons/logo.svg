@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- SOCS logo: a replay arrow on a rounded square. Source for every app and tray icon. -->
+  <rect width="512" height="512" rx="176" fill="#483f77"/>
+  <g fill="none" stroke="#e6deff" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M152 268 A104 104 0 1 0 240 165.3 H222"/>
+    <path d="M250 131 L216 165 L250 199"/>
+  </g>
+</svg>
